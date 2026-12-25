@@ -1,0 +1,167 @@
+{
+ "stand@2": {
+  "median": 0.189,
+  "p90": 0.206,
+  "boxes": 1
+ },
+ "stand@3": {
+  "median": 0.279,
+  "p90": 0.313,
+  "boxes": 1
+ },
+ "stand@4": {
+  "median": 0.368,
+  "p90": 0.427,
+  "boxes": 1
+ },
+ "stand_blocked@2": {
+  "median": 0.199,
+  "p90": 0.214,
+  "boxes": 1
+ },
+ "stand_blocked@3": {
+  "median": 0.3,
+  "p90": 0.333,
+  "boxes": 1
+ },
+ "stand_blocked@4": {
+  "median": 0.406,
+  "p90": 0.464,
+  "boxes": 1
+ },
+ "sit_blocked@2": {
+  "median": 1.533,
+  "p90": 7.442,
+  "boxes": 2
+ },
+ "sit_blocked@3": {
+  "median": 1.601,
+  "p90": 5.883,
+  "boxes": 4
+ },
+ "sit_blocked@4": {
+  "median": 2.184,
+  "p90": 7.949,
+  "boxes": 3
+ },
+ "sit_unseen@2": {
+  "median": 4.099,
+  "p90": 7.845,
+  "boxes": 2
+ },
+ "sit_unseen@3": {
+  "median": 4.454,
+  "p90": 5.816,
+  "boxes": 3
+ },
+ "sit_unseen@4": {
+  "median": 5.05,
+  "p90": 7.428,
+  "boxes": 4
+ },
+ "sit_table@2": {
+  "median": 1.533,
+  "p90": 7.442,
+  "boxes": 2
+ },
+ "sit_table@3": {
+  "median": 2.26,
+  "p90": 10.407,
+  "boxes": 3
+ },
+ "sit_table@4": {
+  "median": 2.734,
+  "p90": 7.949,
+  "boxes": 3
+ },
+ "sit_feet_up@2": {
+  "median": 0.354,
+  "p90": 0.371,
+  "boxes": 1
+ },
+ "sit_feet_up@3": {
+  "median": 1.263,
+  "p90": 1.357,
+  "boxes": 2
+ },
+ "sit_feet_up@4": {
+  "median": 1.275,
+  "p90": 2.276,
+  "boxes": 2
+ },
+ "chair@2": {
+  "median": 0.259,
+  "p90": 0.262,
+  "boxes": 1
+ },
+ "chair@3": {
+  "median": 0.156,
+  "p90": 0.212,
+  "boxes": 1
+ },
+ "chair@4": {
+  "median": 0.146,
+  "p90": 0.159,
+  "boxes": 1
+ },
+ "chair_cut@2": {
+  "median": 0.352,
+  "p90": 0.353,
+  "boxes": 1
+ },
+ "chair_cut@3": {
+  "median": 0.349,
+  "p90": 0.351,
+  "boxes": 1
+ },
+ "chair_cut@4": {
+  "median": 0.349,
+  "p90": 0.351,
+  "boxes": 1
+ },
+ "chair_blocked@2": {
+  "median": 0.89,
+  "p90": 1.522,
+  "boxes": 2
+ },
+ "chair_blocked@3": {
+  "median": 1.28,
+  "p90": 2.291,
+  "boxes": 2
+ },
+ "chair_blocked@4": {
+  "median": 1.676,
+  "p90": 3.125,
+  "boxes": 2
+ },
+ "chair_turn@2": {
+  "median": 0.121,
+  "p90": 0.199,
+  "boxes": 1
+ },
+ "chair_turn@3": {
+  "median": 0.117,
+  "p90": 0.186,
+  "boxes": 1
+ },
+ "chair_turn@4": {
+  "median": 0.11,
+  "p90": 0.175,
+  "boxes": 1
+ },
+ "chair_unseen@2": {
+  "median": 0.355,
+  "p90": 0.355,
+  "boxes": 1
+ },
+ "chair_unseen@3": {
+  "median": 0.355,
+  "p90": 0.355,
+  "boxes": 1
+ },
+ "chair_unseen@4": {
+  "median": 0.355,
+  "p90": 0.355,
+  "boxes": 1
+ }
+}

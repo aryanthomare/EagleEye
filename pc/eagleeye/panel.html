@@ -1,0 +1,398 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EagleEye</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 0; padding: 12px; }
+  h1 { font-size: 1.2em; margin: 0 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
+  .row > span { min-width: 4.5em; color: #aaa; }
+  button { font-size: 1.1em; padding: 12px 18px; border-radius: 8px; border: 2px solid #555;
+           background: #2a2a2a; color: #eee; cursor: pointer; }
+  button.on { border-color: #4caf50; background: #1e3a20; }
+  .dot { display: inline-block; width: .7em; height: .7em; border-radius: 50%; margin-left: .4em; }
+  .live { background: #4caf50; } .connecting { background: #ffb300; } .offline { background: #e53935; }
+  #video { width: 100%; max-width: 960px; background: #000; display: block; margin: 8px 0; min-height: 120px; }
+  #health { color: #aaa; }
+  #text { font-size: 1.8em; font-weight: 600; margin: 8px 0; }
+  #note { font-size: 1.4em; font-weight: 600; color: #ffb300; margin: 8px 0; }
+  #error { color: #e57373; min-height: 1.2em; }
+  #view { width: 100%; max-width: 960px; height: 60vh; background: #000; display: block; touch-action: none;
+          cursor: grab; border-radius: 6px; }
+  #viewInfo { color: #aaa; margin: 4px 0 8px; }
+  #cards { display: flex; flex-wrap: wrap; gap: 12px; }
+  .card { background: #1b1b1b; border-left: 6px solid #555; border-radius: 6px; padding: 8px; width: 100%; max-width: 460px; }
+  .card h3 { margin: 0 0 4px; font-size: 1.05em; }
+  .card .counts { color: #aaa; font-size: .9em; }
+  .card .hint { margin: 4px 0; }
+  .card img { width: 49%; background: #000; vertical-align: top; }
+</style>
+</head>
+<body>
+<h1>EagleEye</h1>
+<div class="row"><span>Camera</span><div id="cameras" class="row"></div></div>
+<div class="row"><span>Step</span><div id="steps" class="row"></div></div>
+<img id="video" src="/video" alt="camera video">
+<div id="health"></div>
+<div id="note"></div>
+<div id="text"></div>
+<div id="buttons" class="row"></div>
+<div id="error"></div>
+<canvas id="view" role="img" aria-label="3D view of the room"></canvas>
+<div class="row"><button id="top">From above</button><button id="reset">Reset view</button></div>
+<div id="viewInfo"></div>
+<div id="scan" hidden>
+  <div id="cards"></div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+let shown = {};
+
+async function act(action) {
+  const r = await fetch("/action", {method: "POST", headers: {"Content-Type": "application/json"},
+                                    body: JSON.stringify({action})});
+  const j = await r.json();
+  $("error").textContent = j.error || "";
+  refresh();
+}
+
+function buttons(el, items, key) {
+  // rebuild only when the set of buttons changes, so a tap is never lost to a redraw
+  const sig = JSON.stringify(items);
+  if (shown[key] === sig) return;
+  shown[key] = sig;
+  el.replaceChildren(...items.map(it => {
+    const b = document.createElement("button");
+    b.textContent = it.label;
+    if (it.on) b.className = "on";
+    if (it.dot) { const d = document.createElement("span"); d.className = "dot " + it.dot; b.append(d); }
+    b.onclick = () => act(it.id);
+    return b;
+  }));
+}
+
+async function refresh() {
+  try {
+    const s = await (await fetch("/status")).json();
+    buttons($("cameras"), s.cameras.map(c => ({id: "camera:" + c.name, label: c.name, on: c.selected, dot: c.state})), "cameras");
+    buttons($("steps"), s.steps.map(t => ({id: "step:" + t.name, label: t.label, on: t.selected})), "steps");
+    buttons($("buttons"), s.buttons, "buttons");
+    $("health").textContent = "camera: " + s.camera.text + "   |   headset: " + s.headset;
+    $("note").textContent = s.note;
+    $("text").textContent = s.note ? s.text.replace(" | " + s.note, "") : s.text;
+    scanShown(s.step === "scan");
+  } catch (e) {
+    $("health").textContent = "panel not reachable";
+  }
+}
+
+// ---- 3D view: the saved room with anchor, cameras, headset and boxes, or the scan of the Room scan step;
+// orbit by drag, zoom by wheel / pinch ----
+const view = $("view"), ctx = view.getContext("2d");
+const scene = {n: 0, xyz: new Float32Array(3 * 4096), rgb: new Uint8Array(3 * 4096), id: undefined, state: null, sig: ""};
+const cam = {yaw: 0.6, pitch: 0.5, dist: 6, target: [0, 1, 0]};
+let scanOn = false, polling = false, drawQueued = false, imgTick = 0, zbuf = null, scanT = 0, scanned = null;
+const NEAR = 0.05;
+
+function scanShown(on) {
+  if (on === scanOn) return;
+  scanOn = on;
+  $("scan").hidden = !on;
+  scanned = null; scanT = 0;
+  poll();
+}
+
+function invalidate() {
+  if (drawQueued) return;
+  drawQueued = true;
+  requestAnimationFrame(() => { drawQueued = false; draw(); });
+}
+
+function resetScene(id) {
+  scene.n = 0; scene.id = id; cam.fitted = false;
+  imgTick++;
+}
+
+function addPoints(start, xyz, rgb) {
+  if (start !== scene.n) return;  // out of step with the server: the next poll resets
+  const k = xyz.length / 3;
+  if ((scene.n + k) * 3 > scene.xyz.length) {
+    const cap = Math.max(scene.xyz.length * 2, (scene.n + k) * 3);
+    const nx = new Float32Array(cap), nr = new Uint8Array(cap);
+    nx.set(scene.xyz.subarray(0, scene.n * 3)); nr.set(scene.rgb.subarray(0, scene.n * 3));
+    scene.xyz = nx; scene.rgb = nr;
+  }
+  scene.xyz.set(xyz, scene.n * 3); scene.rgb.set(rgb, scene.n * 3);
+  scene.n += k;
+}
+
+function fit() {
+  // look at the middle of the room, or of the scan's path so far; once per room or scan
+  const s = scene.state, c = [0, 0, 0];
+  let size = 0;
+  if (!s.path && scene.n) {
+    for (let i = 0; i < 3 * scene.n; i++) c[i % 3] += scene.xyz[i] / scene.n;
+    for (let i = 0; i < scene.n; i++) size += Math.hypot(scene.xyz[3 * i] - c[0], scene.xyz[3 * i + 2] - c[2]) / scene.n;
+  } else {
+    const pts = s.path && s.path.length ? s.path : s.anchor ? [s.anchor[0]] : [[0, 1, 0]];
+    pts.forEach(p => { for (let i = 0; i < 3; i++) c[i] += p[i] / pts.length; });
+  }
+  cam.target = c; cam.fitted = true;
+  cam.dist = size ? Math.min(40, Math.max(3, 3.5 * size)) : 6;
+}
+
+async function poll() {
+  if (polling || document.hidden) return;
+  polling = true;
+  try {
+    if (scanOn && Date.now() - scanT >= 1000) {
+      scanT = Date.now();
+      const st = await (await fetch("/scan/state")).json();
+      if (st.error) return;
+      scanned = st;
+      cards(st);
+      if (st.scan_id) await showScan(st);
+    }
+    if (!scanOn || !(scanned && scanned.scan_id)) await showRoom();  // until a scan starts, the saved room stays
+  } catch (e) {
+    // panel unreachable: refresh() reports it; try again next tick
+  } finally {
+    polling = false;
+  }
+}
+
+async function loadPoints(path, id) {
+  for (let more = true; more;) {
+    const pg = await (await fetch(path + "?since=" + scene.n)).json();
+    if (pg.error || (pg.id !== undefined && pg.id !== id)) break;  // another room by now: the next poll starts over
+    addPoints(pg.start, pg.xyz, pg.rgb);
+    more = pg.xyz.length >= 3 * 50000;
+  }
+}
+
+async function showScan(st) {
+  if ("scan " + st.scan_id !== scene.id) resetScene("scan " + st.scan_id);
+  scene.state = st;
+  if (!cam.fitted && st.path.length) fit();
+  await loadPoints("/scan/points");
+  $("viewInfo").textContent = st.frames + " frames | " + scene.n + " points" +
+    (st.floor_y === null ? " | floor unknown" : " | floor " + st.floor_y.toFixed(2) + " m") + " | grid 1 m";
+  invalidate();
+}
+
+async function showRoom() {
+  const st = await (await fetch("/scene")).json();
+  if (st.error) return;
+  const id = "room " + st.room.id;
+  if (id !== scene.id) resetScene(id);
+  scene.state = st;
+  if (scene.n < st.room.points) await loadPoints("/scene/points", st.room.id);
+  if (!cam.fitted) fit();
+  const h = st.headset, unplaced = st.cameras.filter(c => !c.cone).map(c => c.name);
+  $("viewInfo").textContent = (st.room.points ? st.room.points + " points" : "no saved room yet: do a Room scan") +
+    " | headset " + (!h ? "not seen yet" : stale(h) ? "last seen " + Math.round(h.age) + " s ago" : "live") +
+    (unplaced.length ? " | not placed: " + unplaced.join(", ") : "") + " | grid 1 m";
+  const sig = JSON.stringify({...st, headset: h && {...h, age: stale(h)}});
+  if (sig !== scene.sig) { scene.sig = sig; invalidate(); }  // nothing moved: nothing to draw
+}
+
+const stale = h => h.age > 2;
+
+function cards(st) {
+  const box = $("cards"), sig = st.cameras.map(c => c.name + c.color).join();
+  if (box.dataset.sig !== sig) {
+    box.dataset.sig = sig;
+    box.replaceChildren(...st.cameras.map(c => {
+      const d = document.createElement("div");
+      d.className = "card"; d.dataset.name = c.name; d.style.borderLeftColor = c.color;
+      d.innerHTML = "<h3></h3><div class='counts'></div><div class='hint'></div><img alt='still'><img alt='best headset frame'>";
+      d.querySelectorAll("img").forEach(im => {
+        im.onload = () => { im.style.visibility = "visible"; };
+        im.onerror = () => { im.style.visibility = "hidden"; };  // 404 until the first image exists
+        im.style.visibility = "hidden";
+      });
+      return d;
+    }));
+  }
+  st.cameras.forEach((c, i) => {
+    const d = box.children[i], [still, best] = d.querySelectorAll("img");
+    d.querySelector("h3").textContent = c.name + " - " + c.state;
+    d.querySelector(".counts").textContent = c.frames_matched + " frames matched | " + c.located + " located | " +
+      c.inliers + " inliers" + (c.reproj_px === null ? "" : " | " + c.reproj_px.toFixed(1) + " px");
+    d.querySelector(".hint").textContent = c.hint;
+    // reload an image only when its content can have changed
+    const key = st.scan_id + "." + c.frames_matched + "." + c.located + "." + c.inliers + "." + c.state;
+    if (d.dataset.key !== key) {
+      d.dataset.key = key;
+      const q = encodeURIComponent(c.name) + ".jpg?" + imgTick + "-" + Date.now();
+      still.src = "/scan/still/" + q; best.src = "/scan/best/" + q;
+    }
+  });
+}
+
+// camera basis: eye = target + dist * (cos p sin y, sin p, cos p cos y); y is up
+function basis() {
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch), cy = Math.cos(cam.yaw), sy = Math.sin(cam.yaw);
+  const f = [-cp * sy, -sp, -cp * cy];             // forward: eye -> target
+  const r = [cy, 0, -sy];                          // right
+  const u = [r[1] * f[2] - r[2] * f[1], r[2] * f[0] - r[0] * f[2], r[0] * f[1] - r[1] * f[0]];  // up = right x forward
+  return {eye: [cam.target[0] - f[0] * cam.dist, cam.target[1] - f[1] * cam.dist, cam.target[2] - f[2] * cam.dist],
+          f, r, u};
+}
+
+function projector(w, h) {
+  const b = basis(), foc = 0.5 * h / Math.tan(Math.PI / 6);
+  // returns [sx, sy, depth] into out
+  const proj = (x, y, z, out) => {
+    const dx = x - b.eye[0], dy = y - b.eye[1], dz = z - b.eye[2];
+    const d = dx * b.f[0] + dy * b.f[1] + dz * b.f[2];
+    out[2] = d;
+    if (d < NEAR) return false;
+    out[0] = w / 2 + foc * (dx * b.r[0] + dy * b.r[1] + dz * b.r[2]) / d;
+    out[1] = h / 2 - foc * (dx * b.u[0] + dy * b.u[1] + dz * b.u[2]) / d;
+    return true;
+  };
+  return {proj, eye: b.eye, f: b.f};
+}
+
+function draw() {
+  const w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;
+  if (view.width !== w || view.height !== h) { view.width = w; view.height = h; zbuf = null; }
+  const {proj, eye, f} = projector(w, h), o = [0, 0, 0], o2 = [0, 0, 0];
+  const img = ctx.createImageData(w, h), px = new Uint32Array(img.data.buffer);
+  px.fill(0xff000000);
+  if (!zbuf || zbuf.length !== w * h) zbuf = new Float32Array(w * h);
+  zbuf.fill(Infinity);
+  const X = scene.xyz, C = scene.rgb;
+  for (let i = 0; i < scene.n; i++) {
+    if (!proj(X[3 * i], X[3 * i + 1], X[3 * i + 2], o)) continue;
+    const sx = Math.round(o[0]), sy = Math.round(o[1]);
+    if (sx < 0 || sy < 0 || sx >= w - 1 || sy >= h - 1) continue;
+    const col = 0xff000000 | C[3 * i + 2] << 16 | C[3 * i + 1] << 8 | C[3 * i];  // ABGR in memory
+    for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {  // 2x2 splat so a sparse map stays visible
+      const k = (sy + dy) * w + sx + dx;
+      if (o[2] < zbuf[k]) { zbuf[k] = o[2]; px[k] = col; }
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const st = scene.state;
+  if (!st) return;
+  const line = (a, b, color, width) => {
+    // clip against the near plane, then stroke
+    let da = (a[0] - eye[0]) * f[0] + (a[1] - eye[1]) * f[1] + (a[2] - eye[2]) * f[2];
+    let db = (b[0] - eye[0]) * f[0] + (b[1] - eye[1]) * f[1] + (b[2] - eye[2]) * f[2];
+    if (da < NEAR && db < NEAR) return;
+    if (da < NEAR) { const t = (NEAR - da) / (db - da); a = a.map((v, i) => v + t * (b[i] - v)); }
+    else if (db < NEAR) { const t = (NEAR - db) / (da - db); b = b.map((v, i) => v + t * (a[i] - v)); }
+    if (!proj(a[0], a[1], a[2], o) || !proj(b[0], b[1], b[2], o2)) return;
+    ctx.strokeStyle = color; ctx.lineWidth = width;
+    ctx.beginPath(); ctx.moveTo(o[0], o[1]); ctx.lineTo(o2[0], o2[1]); ctx.stroke();
+  };
+  const floor = st.room ? st.room.floor_y : st.floor_y;
+  if (floor !== null) {
+    const y = floor, cx = Math.round(cam.target[0]), cz = Math.round(cam.target[2]);
+    for (let i = -6; i <= 6; i++) {
+      line([cx + i, y, cz - 6], [cx + i, y, cz + 6], "#333", 1);
+      line([cx - 6, y, cz + i], [cx + 6, y, cz + i], "#333", 1);
+    }
+  }
+  if (st.room) return drawRoom(st, line, proj);
+  for (let i = 1; i < st.path.length; i++) line(st.path[i - 1], st.path[i], "#9e9e9e", 1.5);
+  st.arrows.forEach(a => line([a[0], a[1], a[2]], [a[0] + a[3], a[1] + a[4], a[2] + a[5]], "#ffeb3b", 1.5));
+  st.cameras.forEach(c => {
+    if (c.cone) {
+      for (let i = 1; i <= 4; i++) {
+        line(c.cone[0], c.cone[i], c.color, 2);
+        line(c.cone[i], c.cone[i % 4 + 1], c.color, 2);
+      }
+    }
+    ctx.fillStyle = c.color;
+    for (let i = 0; i + 2 < c.solve_points.length; i += 3) {
+      if (proj(c.solve_points[i], c.solve_points[i + 1], c.solve_points[i + 2], o)) ctx.fillRect(o[0] - 2, o[1] - 2, 4, 4);
+    }
+  });
+}
+
+function drawRoom(st, line, proj) {
+  const o = [0, 0, 0];
+  const dot = (p, color, r) => {
+    if (!proj(p[0], p[1], p[2], o)) return;
+    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(o[0], o[1], r, 0, 7); ctx.fill();
+  };
+  const label = (p, text, color) => {
+    if (!proj(p[0], p[1], p[2], o)) return;
+    ctx.font = "600 14px system-ui, sans-serif"; ctx.lineWidth = 4; ctx.strokeStyle = "#000"; ctx.fillStyle = color;
+    ctx.strokeText(text, o[0] + 8, o[1] - 8); ctx.fillText(text, o[0] + 8, o[1] - 8);
+  };
+  const add = (a, b, k) => a.map((v, i) => v + k * b[i]);
+  const [at, ...ends] = st.anchor;
+  ends.forEach((e, i) => line(at, at.map((v, k) => v + 0.4 * (e[k] - v)), ["#ff5252", "#69f0ae", "#448aff"][i], 4));
+  label(at, "anchor", "#fff");
+  st.cameras.filter(c => c.cone).forEach(c => {
+    const on = c.name === st.selected, color = on ? "#ffc107" : "#b0a070";
+    for (let i = 1; i <= 4; i++) {
+      line(c.cone[0], c.cone[i], color, on ? 3 : 1.5);
+      line(c.cone[i], c.cone[i % 4 + 1], color, on ? 3 : 1.5);
+    }
+    label(c.cone[0], c.name.replaceAll("_", " "), color);
+  });
+  st.boxes.forEach(b => {
+    const [x, y, z] = b.pos, [w, h, d] = b.size;
+    const at = (i, up) => [x + (i === 1 || i === 2 ? w : -w) / 2, y + (up ? h : 0), z + (i > 1 ? d : -d) / 2];
+    for (let i = 0; i < 4; i++) {
+      line(at(i, 0), at((i + 1) % 4, 0), "#66ff66", 2);
+      line(at(i, 1), at((i + 1) % 4, 1), "#66ff66", 2);
+      line(at(i, 0), at(i, 1), "#66ff66", 2);
+    }
+    label([x, y + h, z], b.label, "#66ff66");
+  });
+  const h = st.headset;
+  if (!h) return;
+  const color = stale(h) ? "#9e9e9e" : "#40e0ff";
+  for (let i = 1; i < h.trail.length; i++) line(h.trail[i - 1], h.trail[i], color, 1.5);
+  if (st.room.floor_y !== null) line(h.pos, [h.pos[0], st.room.floor_y, h.pos[2]], color, 1);  // where on the floor
+  line(h.pos, add(h.pos, h.forward, 0.4), color, 4);
+  dot(h.pos, color, 7);
+  label(h.pos, stale(h) ? "headset (no signal)" : "headset", color);
+}
+
+$("top").onclick = () => { cam.yaw = 0; cam.pitch = 1.5; invalidate(); };
+$("reset").onclick = () => { cam.yaw = 0.6; cam.pitch = 0.5; if (scene.state) fit(); invalidate(); };
+
+// mouse and touch through pointer events: one pointer orbits, two pinch to zoom, the wheel zooms
+const ptrs = new Map();
+const zoom = k => { cam.dist = Math.min(40, Math.max(0.5, cam.dist * k)); invalidate(); };
+const gap = () => { const [a, b] = [...ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+view.addEventListener("pointerdown", e => {
+  view.setPointerCapture(e.pointerId);
+  ptrs.set(e.pointerId, {x: e.clientX, y: e.clientY});
+});
+view.addEventListener("pointermove", e => {
+  const p = ptrs.get(e.pointerId);
+  if (!p) return;
+  if (ptrs.size === 2) {
+    const before = gap();
+    p.x = e.clientX; p.y = e.clientY;
+    if (before > 0) zoom(before / gap());
+  } else {
+    cam.yaw -= (e.clientX - p.x) * 0.01;
+    cam.pitch = Math.min(1.5, Math.max(-1.5, cam.pitch + (e.clientY - p.y) * 0.01));
+    p.x = e.clientX; p.y = e.clientY;
+    invalidate();
+  }
+});
+["pointerup", "pointercancel"].forEach(t => view.addEventListener(t, e => ptrs.delete(e.pointerId)));
+view.addEventListener("wheel", e => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.001)); }, {passive: false});
+window.addEventListener("resize", invalidate);
+setInterval(poll, 200);
+
+// the stream ends when a camera is switched or the server restarts: reconnect it
+$("video").onerror = () => setTimeout(() => { $("video").src = "/video?" + Date.now(); }, 1000);
+refresh();
+setInterval(refresh, 500);
+</script>
+</body>
+</html>

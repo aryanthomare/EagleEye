@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "eagleeye"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["numpy", "opencv-python>=4.8", "ultralytics"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+wyze = ["aiortc==1.15.0", "av==17.1.0", "websockets==17.4"]  # cloud-WebRTC cameras via ../wyze-cv/wyze_stream.py
+scan = ["kornia==0.9.2"]  # DISK + LightGlue room-scan matching (eagleeye.features)
+
+[tool.setuptools]
+packages = ["eagleeye"]
+
+[tool.setuptools.package-data]
+eagleeye = ["*.html"]
+
+[tool.pytest.ini_options]
+markers = ["slow: needs model download / GPU"]
