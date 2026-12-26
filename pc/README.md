@@ -70,20 +70,26 @@ many cameras see them. The camera buttons only choose whose picture is shown. A 
 
 | Status | Meaning |
 |---|---|
-| `living room 5 fps` | pictures handled per second |
+| `living room 10 fps, 0.6 s late` | pictures handled per second, and how old a picture is when it arrives |
+| `delay unknown: walk around in view for 10 s with the headset on` | that isn't known yet for a camera, so boxes trail behind walking people |
 | `family room no picture` | placed, but no picture in the last 2 s; the others carry on |
 | `doorbell not placed` | no place in this map yet: do a Room scan |
 | `living room and family room disagree by 40 cm: scan the room again` | both see the same person in different places |
 
 - **Delay between cameras:** each video arrives with its own delay. The PC finds the difference by itself, from about 10 s
   of one person walking where two cameras see them. Until then that person can show up twice.
+- **Delay against real life:** someone wearing the headset walks around for about 10 s, alone in a camera's view. The PC
+  compares their path with the headset's and saves the camera's delay in its calibration file, for good; it is measured again
+  whenever the wearer walks in view. Boxes are then moved ahead to where people are now, by 0.6 s of walking at most, and
+  glide in the headset (needs the Quest app built from this commit). The drawing on the video stays on the picture's moment,
+  so it is behind the headset on purpose. After a sudden turn or stop a box is off for a moment.
 - **Out of view:** a box stays for 1 s. Someone who comes back within 5 s, near where they were, keeps their number, unless
   two people could be meant. After that they get a free number.
 - **Very close:** two people within about half a metre, each seen by a different camera, share one box until about 1 s after
   they part.
 - **Someone new within 2 m of another person** is shown up to a second or so late, unless one camera sees both.
-- **Limits:** people passing within about half a metre can swap numbers. Someone only a slow camera sees is drawn where
-  they were heading: 1-2 m off when they walk fast and keep turning, right again when they stand.
+- **Limits:** people passing within about half a metre can swap numbers. Someone only a slow camera sees can be
+  1-2 m off when they walk fast and keep turning, and is right again when they stand.
 - Only the shown camera is checked for having been moved.
 - The step holds the live view of every camera it uses: close other programs that show them.
 

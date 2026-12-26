@@ -88,6 +88,25 @@ def test_objects_message_converts_to_unity():
     json.dumps(msg)  # serializable
 
 
+def test_speed_is_sent_in_unity_axes():
+    dets = [("person 1", 0.8, np.array([1.0, 0.0, -2.0]), (0.4, 1.7, 0.4))]
+    assert objects_message(dets, {}, speeds=[np.array([1.0, -2.0])])["objects"][0]["vel"] == [1.0, 0.0, 2.0]
+    assert "vel" not in objects_message(dets, {})["objects"][0]
+
+
+def test_fix_turns_a_speed_but_does_not_shift_it(headset, link):
+    link.fix = Fix(np.radians(30), np.array([0.25, 0.02, 0.165]))
+    send(headset, link, {"type": "hello"})
+    end = time.monotonic() + 1.0
+    while link.headset_ip is None and time.monotonic() < end:
+        link.poll()
+    msg = objects_message([("person 1", 0.8, np.array([1.0, 0.0, -2.0]), (0.4, 1.7, 0.4))], {}, speeds=[np.array([1.0, 0.5])])
+    before = json.dumps(msg)
+    link.send(msg)
+    got = json.loads(headset.recvfrom(4096)[0])["objects"][0]
+    assert np.allclose(got["vel"], link.fix.R.T @ [1.0, 0.0, 0.5] * [1, 1, -1], atol=1e-3) and json.dumps(msg) == before
+
+
 def test_scan_toggle_parsed(headset, link):
     send(headset, link, {"type": "scan", "action": "other"})
     send(headset, link, {"type": "scan", "action": "toggle"})

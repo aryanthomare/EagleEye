@@ -13,7 +13,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from eagleeye.config import CameraCalib, load_calib, save_calib
+from eagleeye.config import CALIB_LOCK, CameraCalib, load_calib, save_calib
 from eagleeye.features import Features, Still
 from eagleeye.geometry import CalibrationError, PoseResult, ray_angles, solve_pose, undistort_to_normalized
 from eagleeye.headcam import FramePose
@@ -224,13 +224,14 @@ def save_placement(calib_dir, camera: str, result: Result, floor_y: float, scan_
                    lens: CameraCalib | None = None) -> Path:
     """Back up calib/<camera>.json, then write the scan's pose into it; K, D and latency are kept unless a new lens
     is given."""
-    c = load_calib(camera, calib_dir) if lens is None else replace(lens)
-    path = Path(calib_dir) / f"{camera}.json"
-    if path.exists():
-        shutil.copyfile(path, path.with_name(f"{camera}.{time.strftime('%Y%m%d-%H%M%S')}.bak.json"))
-    c.rvec, c.tvec, c.floor_y = result.rvec, result.tvec, float(floor_y)
-    c.pose_reproj_px, c.scan_id = float(result.reproj_px), scan_id
-    return save_calib(c, calib_dir)
+    with CALIB_LOCK:
+        c = load_calib(camera, calib_dir) if lens is None else replace(lens)
+        path = Path(calib_dir) / f"{camera}.json"
+        if path.exists():
+            shutil.copyfile(path, path.with_name(f"{camera}.{time.strftime('%Y%m%d-%H%M%S')}.bak.json"))
+        c.rvec, c.tvec, c.floor_y = result.rvec, result.tvec, float(floor_y)
+        c.pose_reproj_px, c.scan_id = float(result.reproj_px), scan_id
+        return save_calib(c, calib_dir)
 
 
 def view_cone(calib: CameraCalib, depth=1.0) -> list[list[float]]:

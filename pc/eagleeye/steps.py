@@ -25,7 +25,8 @@ import numpy as np
 from eagleeye import intrinsics as lens
 from eagleeye.area import Area, Walk, placed_elsewhere, reference_from, store_walk
 from eagleeye.body import BONES, SEEN_SIGMA_M, head_position, place_body, real_people
-from eagleeye.config import CameraCalib, load_calib, save_calib
+from eagleeye.config import CameraCalib, load_calib, save_calib, save_latency
+from eagleeye.delay import HEADSET
 from eagleeye.detector import Detector, base_pixel
 from eagleeye.features import N_FRAME, prepare_still
 from eagleeye.fix import Fix
@@ -41,7 +42,7 @@ from eagleeye.people import match_pose, place_person
 from eagleeye.placement import GRID, MIN_INLIERS, CameraPlacement, save_placement, view_cone, view_outline
 from eagleeye.roommap import RoomMap
 from eagleeye.run import STATS_WINDOW, base_and_size, track_stats
-from eagleeye.pairs import PairCollector, estimate_latency
+from eagleeye.pairs import PairCollector
 from eagleeye.scanstore import ScanStore, floor_ok, keep_frame
 from eagleeye.several import People
 from eagleeye.tracker import Obs, Tracker
@@ -369,8 +370,6 @@ class PoseStep(Step):
     def _restart(self):
         self.collector, self.spots, self.floor_y = PairCollector(), [], None
         self.note, self.result, self.head = "", None, None
-        self._head_t, self._head_v, self._cam_t, self._cam_v = [], [], [], []  # speed logs for latency
-        self._prev_pose = self._prev_px = None
 
     @property
     def pairs(self):
@@ -381,11 +380,6 @@ class PoseStep(Step):
             return
         if isinstance(msg, HeadsetPose):
             self.collector.add_pose(msg)
-            prev = self._prev_pose
-            if prev is not None and msg.t > prev.t:
-                self._head_t.append(msg.t)
-                self._head_v.append(np.linalg.norm(msg.pos - prev.pos) / (msg.t - prev.t))
-            self._prev_pose = msg
         elif isinstance(msg, Touch) and msg.kind == "floor":
             y = float(msg.pos[1])
             if accept_floor(self.floor_y, y):
@@ -400,11 +394,6 @@ class PoseStep(Step):
         self.collector.add_frame(t, k)
         hp = head_pixel(k) if k is not None else None
         self.head = None if hp is None else hp[0]
-        if hp is not None:
-            if self._prev_px is not None and t > self._prev_px[0]:
-                self._cam_t.append(t)
-                self._cam_v.append(np.linalg.norm(hp[0] - self._prev_px[1]) / (t - self._prev_px[0]))
-            self._prev_px = (t, hp[0])
         spot = self.collector.poll(self.clock(), self.floor_y)
         if spot:
             self.spots.append(spot)
@@ -444,8 +433,7 @@ class PoseStep(Step):
         if res.reproj_px > MAX_SAVE_REPROJ_PX:
             self.note = f"not saved: {res.reproj_px:.1f} px > {MAX_SAVE_REPROJ_PX:.0f} px - add spots"
             return
-        latency = estimate_latency(*map(np.array, (self._head_t, self._head_v, self._cam_t, self._cam_v)))             if len(self._head_t) > 100 and len(self._cam_t) > 100 else None
-        c.rvec, c.tvec, c.floor_y, c.pose_reproj_px, c.latency_s = res.rvec, res.tvec, self.floor_y, res.reproj_px, latency
+        c.rvec, c.tvec, c.floor_y, c.pose_reproj_px = res.rvec, res.tvec, self.floor_y, res.reproj_px
         save_calib(c, self.calib_dir)
         self.result = f"solved {res.reproj_px:.1f} px, saved"
 
@@ -589,6 +577,10 @@ class AccuracyStep(Step):
         return self.objects.act(action)
 
 
+FIND_DELAY = "delay unknown: walk around in view for 10 s with the headset on"
+NEW_DELAY_S = 0.1  # a delay is saved again when it is this far from the saved one
+
+
 class TrackStep(Step):
     """Everyone in view of any placed camera, one numbered box each. The shown camera only decides whose picture is seen."""
     name, label = "track", "Track people"
@@ -602,12 +594,14 @@ class TrackStep(Step):
         self._all, self._keypoints, self._bodies = list(cameras), keypoints, bodies
         self.calib_dir, self.area_root = calib_dir, area_root
         self.people, self._times = People(), {name: deque() for name in cameras}  # when its pictures were handled
+        self._pose = None  # the headset's newest, not used yet
         self._load()
 
     def _load(self):
         self._ready = {}  # camera -> its picture in this round and who is in it; stale after a new calibration
         self.calibs = {name: c for name in self._all if (c := self._placed(name)) is not None}
         self.cameras = tuple(self.calibs)
+        self.people.known = {name: c.latency_s for name, c in self.calibs.items() if c.latency_s is not None}
         self.blocked = None if self.calibs else "no camera has a place yet: do a Room scan"
         self.show(self.camera)
 
@@ -654,14 +648,32 @@ class TrackStep(Step):
 
     def _track(self, camera, frame, t):
         """Takes one camera's picture; returns (what it shows, everyone)."""
+        if self._pose is not None:  # the newest of the poses that came in while the models ran
+            head = self._pose.pos + self._pose.R @ unity_to_house(EAR_MID_OFFSET)
+            self.people.finder.add(HEADSET, self._pose.t, head[[0, 2]])
+            self._pose = None
         of, found = self._ready.pop(camera, (None, None))
         if of is not frame:
             found = self._find([(camera, frame)])[0]
         tracks = self.people.picture(camera, t, [(d.score, place) for d, _, place in found])
         self._times[camera].append(self.clock())
-        self.boxes = [(self.people.label(tr), tr.score, *base_and_size(tr)) for tr in tracks]
-        self.link.send(objects_message(self.boxes, {"err_m": None, "jitter_m": None, "latency_s": self.calibs[camera].latency_s}, self.view))
+        self._keep_delays()
+        ahead = self.people.ahead(self.clock())  # the headset and the 3D view show now, the video shows the picture's moment
+        self.boxes = [(self.people.label(tr), tr.score, *base_and_size(tr)) for tr, _ in ahead]
+        self.link.send(objects_message(self.boxes, {"err_m": None, "jitter_m": None, "latency_s": self.calibs[camera].latency_s},
+                                       self.view, [speed for _, speed in ahead]))
         return found, tracks
+
+    def on_headset(self, msg):
+        if isinstance(msg, HeadsetPose):
+            self._pose = msg
+
+    def _keep_delays(self) -> None:
+        for name, c in self.calibs.items():
+            late = self.people.known.get(name)
+            if late is not None and (c.latency_s is None or abs(late - c.latency_s) > NEW_DELAY_S):
+                c.latency_s = late  # first, so that a file that can't be written is tried once
+                save_latency(name, late, self.calib_dir)
 
     def _runs(self, name) -> str:
         if name not in self.calibs:
@@ -669,13 +681,17 @@ class TrackStep(Step):
         times, now = self._times[name], self.clock()
         while times and now - times[0] > self.RATE_S:
             times.popleft()
-        return f"{len(times) / self.RATE_S:.0f} fps" if times else "no picture"
+        if not times:
+            return "no picture"
+        late = self.people.delays().get(name)
+        return f"{len(times) / self.RATE_S:.0f} fps" + ("" if late is None else f", {late:.1f} s late")
 
     def status(self):
         if self.blocked:
             return self.blocked
-        note = [self.people.note] if self.people.note else []
-        return " | ".join([f"{name.replace('_', ' ')} {self._runs(name)}" for name in self._all] + note)
+        runs, delays = [f"{name.replace('_', ' ')} {self._runs(name)}" for name in self._all], self.people.delays()
+        notes = [FIND_DELAY if any(self._times[name] and name not in delays for name in self.calibs) else "", self.people.note]
+        return " | ".join(runs + [note for note in notes if note])
 
 
 def _unplaced(msg: str | None) -> dict:

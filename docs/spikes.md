@@ -160,3 +160,29 @@ cameras took turns; now the models take the newest picture of every camera toget
 **PENDING:**
 - A live minute with a real camera.
 - Two placed cameras with overlapping views: one box, same number, delay found within 20 s of walking.
+
+## Showing people where they are now (2026-12-26, simulated)
+**Finding a camera's delay:** the wearer's path from the headset is compared with the path the camera sees. In 240 simulated
+walks with 0.3-1.4 s it was always found, usually after 9-10 s (longest 28 s), at most 0.1 s off. In 300 runs where the camera
+saw someone else, never. Answers go up to 3 s.
+
+**Moving boxes ahead:** one person walks between spots in a 3 x 3 m room and sometimes stands; one camera, 10 pictures/s, 0.12 s
+for models and sending. Median distance from the box to where the person is by then (`several_sim`, 10 runs at 0.5 s; 20 at 1 s):
+
+| Video late by | | Walking | Just stopped | Standing |
+|---|---|---|---|---|
+| 0.5 s | before | 0.69 m | 0.13 m | 0.08 m |
+| 0.5 s | now | 0.37 m | 0.21 m | 0.08 m |
+| 1.0 s | before | 1.07 m | 0.25 m | 0.09 m |
+| 1.0 s | now | 0.84 m | 0.25 m | 0.08 m |
+
+- The worst 5 % of a walker's errors hardly change (0.96 to 0.92 m at 0.5 s): they are turns.
+- With the speed known exactly, a walker would be 0.19 m off at 0.5 s.
+- Carrying boxes ahead at the plain speed made people who stand shake (0.15 m); a doubtful speed therefore counts for less.
+- Weighing the doubt along and across the camera's view separately was no better (walking 0.38 m, just stopped 0.24 m).
+- The app's gliding compiles; it has not been seen in the headset.
+
+**PENDING:**
+- The delay of each real camera, measured twice, and how much it changes when the video reconnects. At about 1 s or more, getting
+  the video sooner helps more than any of this.
+- Someone else walking, seen through the headset: is the box nearer to them than before, does it glide, does it stop with them?

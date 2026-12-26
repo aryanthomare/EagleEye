@@ -112,6 +112,7 @@ Start the control panel, pick a camera and press **Track people**. The boxes app
 |---|---|
 | `not placed` next to a camera | It isn't in the room map yet: do a room scan |
 | `no picture` or `offline` | Check the camera's power and Wi-Fi, and close other programs that show it |
+| `delay unknown: walk around in view` | Do that for about 10 seconds with the headset on, alone in the picture. Boxes trail behind until then |
 | One person shown twice | Let one person walk around alone for about 10 seconds where two cameras see them. The PC then learns how far apart the videos run |
 | `disagree by 40 cm: scan the room again` | Two cameras put the same person in different places: do a new scan |
 | `camera moved, can't find it` | Walk past the spot it now looks at with a new scan |
@@ -122,8 +123,8 @@ The [PC guide](pc/README.md) explains every message.
 ## Good to know
 
 - **Accuracy:** in simulation, a walking person is placed to about 10 cm with two cameras. Real rooms add errors of their own.
-- **Delay:** boxes run behind real life by as much as the camera's video does, usually up to a second or so. Someone who suddenly turns
-  is shown in the wrong place for a moment.
+- **Delay:** a camera's video arrives late. Walk around in its view for about 10 seconds with the headset on, and the PC learns by how
+  much and moves the boxes ahead to make up for it. Someone who suddenly turns or stops is still shown in the wrong place for a moment.
 - **Numbers, not names:** it doesn't recognise anyone. Someone who is gone for more than 5 seconds may come back with another number,
   and two people passing very close can swap numbers.
 - **One room map at a time:** only cameras that belong to the map you scanned last are used.

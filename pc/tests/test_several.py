@@ -64,6 +64,37 @@ def test_known_delay_is_taken_off():
     assert len(out) == 1 and abs(out[0].pos[0] - 1.5 * t) < 0.05
 
 
+def test_saved_delays_count_from_the_first_picture():
+    p = People()
+    p.known = {"a": 0.4, "b": 0.9}
+    for i in range(30):
+        t = i * 0.2
+        p.picture("a", t + 0.4, [at(1.5 * t)])
+        out = p.picture("b", t + 0.5, [at(1.5 * (t - 0.4))])
+        assert len(out) == 1
+    assert abs(out[0].pos[0] - 1.5 * t) < 0.05
+
+
+def test_todays_difference_wins_over_the_saved_one():
+    p = People()
+    p.known = {"a": 0.4, "b": 0.6}
+    p.finder._fits["a", "b"] = 0.8, np.zeros(2)
+    assert p.delays()["b"] - p.delays()["a"] == pytest.approx(0.8) and min(p.delays().values()) >= 0
+
+
+def test_a_camera_without_a_saved_delay_follows_from_another():
+    p = People()
+    p.known = {"a": 0.4}
+    p.finder._fits["a", "b"] = 0.5, np.zeros(2)
+    assert p.delays() == pytest.approx({"a": 0.4, "b": 0.9})
+
+
+def test_nothing_known_changes_nothing():
+    p = People()
+    p.picture("a", 3.0, [at(0.0)])
+    assert p.delays() == {} and p.tracker.now == 3.0
+
+
 def test_number_is_free_again():
     p = People()
     run(p, [("a", [at(0.0), at(3.0)])] * 10)
@@ -237,3 +268,66 @@ def test_one_person_two_cameras_place_differently_stays_one():
         p.picture("a", 0.2 * i, [at(0.0)])
         out = p.picture("b", 0.2 * i + 0.1, [at(0.45)])
     assert [k.number for k in out] == [1]
+
+
+# --- where people are now ---
+def walk_on(p, speed=1.5, delay=0.5, n=40):
+    """One camera, 10 pictures/s, each arriving `delay` s after it was taken; returns the last arrival."""
+    p.known = {"a": delay}
+    for i in range(n):
+        p.picture("a", 0.1 * i + delay, [at(speed * 0.1 * i)])
+    return 0.1 * (n - 1) + delay
+
+
+def test_a_walker_is_where_they_are_now():
+    p = People()
+    now = walk_on(p)
+    [(track, speed)] = p.ahead(now + 0.05)
+    assert track.number == 1 and track.pos[0] == pytest.approx(1.5 * (now + 0.05), abs=0.08)
+    assert speed == pytest.approx([1.5, 0], abs=0.1)
+
+
+def test_a_late_camera_is_carried_from_its_own_time():
+    p = People()
+    p.known = {"a": 0.2, "b": 0.5}
+    for i in range(40):
+        t = 0.1 * i
+        p.picture("a", t, [])
+        p.picture("b", t, [at(1.5 * (t - 0.5))])
+    [(track, _)] = p.ahead(t)
+    assert track.pos[0] == pytest.approx(1.5 * t, abs=0.08)
+
+
+def test_a_box_is_carried_for_a_limited_time():
+    p = People()
+    now = walk_on(p, delay=2.0)
+    [(track, _)] = p.ahead(now)
+    assert track.pos[0] == pytest.approx(1.5 * (now - 2.0 + 0.6), abs=0.1)
+
+
+def test_a_lost_walker_stops():
+    p = People()
+    now = walk_on(p)
+    for i in range(1, 6):
+        p.picture("a", now + 0.1 * i, [])
+    [(track, speed)] = p.ahead(now + 0.5)
+    assert track.pos[0] <= 1.5 * (now - 0.5 + 0.6) + 0.1 and list(speed) == [0, 0]
+
+
+def test_someone_standing_does_not_shake():
+    p, rng, moved = People(), np.random.default_rng(0), []
+    p.known = {"a": 0.5}
+    for i in range(60):
+        x, z = rng.normal(0, 0.11, 2)
+        [track] = p.picture("a", 0.1 * i, [at(x, z, sigma=0.13)])
+        [(ahead, _)] = p.ahead(0.1 * i + 0.1)
+        moved.append(np.linalg.norm(ahead.pos - track.pos))
+    assert np.mean(np.array(moved[20:]) < 0.01) >= 0.9
+
+
+def test_unknown_delay_is_as_today():
+    p = People()
+    for i in range(20):
+        out = p.picture("a", 0.1 * i, [at(0.15 * i)])
+    [(track, speed)] = p.ahead(2.5)
+    assert np.array_equal(track.pos, out[0].pos) and list(speed) == [0, 0]

@@ -4,14 +4,17 @@ import cv2
 import numpy as np
 import pytest
 from scan_scene import RVEC, TVEC, still_for
+from test_delay import wander
 from test_steps import FakeBodies, FakeDetector, Factory, Link
 
 from eagleeye.area import Area, Reference, placed_elsewhere
-from eagleeye.config import save_calib
+from eagleeye.config import load_calib, save_calib
 from eagleeye.detector import Detection
-from eagleeye.geometry import house_to_unity, project_house
+from eagleeye.geometry import house_to_unity, project_house, unity_to_house
+from eagleeye.headpose import EAR_MID_OFFSET
+from eagleeye.link import HeadsetPose
 from eagleeye.placement_sim import body_joints, sim_calib
-from eagleeye.steps import TrackStep
+from eagleeye.steps import FIND_DELAY, TrackStep
 
 FACING = np.diag([1.0, -1.0, -1.0])  # looks along -z, at camera a
 CALIBS = {"a": replace(sim_calib(), name="a"),
@@ -133,13 +136,15 @@ def test_only_the_shown_picture_is_drawn_on(room):
 
 def test_status_says_what_runs(room):
     s = room()
-    assert s.status() == "a no picture | b no picture"
+    assert s.status() == "a no picture | b no picture"  # nothing to find a delay with either
     both(s, 1)
     for i in range(1, 16):
         s.clock.t = 0.2 * i
         s.on_frame(FRAMES["a"], s.clock.t)
     s.clock.t = 3.1
-    assert s.status() == "a 5 fps | b no picture"
+    assert s.status() == f"a 5 fps | b no picture | {FIND_DELAY}"
+    s.people.known = {"a": 0.62}
+    assert s.status() == "a 5 fps, 0.6 s late | b no picture"
 
 
 def test_disagreement_is_in_the_status(room):
@@ -159,6 +164,75 @@ def test_moved_camera_is_read_again(room):
     s.recalibrated()
     s.on_frame(FRAMES["a"], 0.2)
     assert any(np.allclose(b[2] - before, [5, 0, 0], atol=0.3) for b in s.boxes)
+
+
+# --- how late the pictures are ---
+def walk(s, late, seconds, t0=0.0, seed=3, headset=True):
+    """Someone wearing the headset walks about in camera a's view, whose pictures arrive `late` s after they were taken."""
+    path = wander(np.random.default_rng(seed), t0 + seconds, speed=1.0) * 0.7 + (0.0, 3.0)
+    where = lambda t: path[int(max(t, 0.0) / 0.05)]
+    for i in range(int(seconds * 10)):
+        t = s.clock.t = t0 + 0.1 * i
+        for k in range(3 if headset else 0):  # all handled between two pictures
+            x, z = where(t - 0.03 * (2 - k))
+            s.on_headset(HeadsetPose(t, np.array([x, 1.6, z]) - unity_to_house(EAR_MID_OFFSET), np.eye(3)))
+        s.objects._factory.det.people = s._bodies.people = [body_joints("stand", 1.75, *where(t - late))]
+        s.on_frame(FRAMES["a"], t)
+
+
+def test_the_wearers_walk_gives_the_delay_and_saves_it(room):
+    s = room(cameras=("a",))
+    walk(s, 0.6, 25)
+    assert load_calib("a", room.root / "calib").latency_s == pytest.approx(0.6, abs=0.15)
+    assert s.status() == "a 10 fps, 0.6 s late" and s.link.sent[-1]["stats"]["latency_s"] == pytest.approx(0.6, abs=0.15)
+
+
+def test_the_delay_outlives_the_headset(room):
+    s = room(cameras=("a",))
+    walk(s, 0.6, 25)
+    walk(s, 0.6, 5, t0=25.0, headset=False)
+    assert s.people.finder.total() == {} and s.status() == "a 10 fps, 0.6 s late"
+
+
+def test_the_delay_is_not_written_with_every_picture(room, monkeypatch):
+    saved = []
+    monkeypatch.setattr("eagleeye.steps.save_latency", lambda *a: saved.append(a))
+    walk(room(cameras=("a",)), 0.6, 25)
+    assert 1 <= len(saved) <= 2
+
+
+def test_a_saved_delay_is_used_at_the_start(room):
+    s = room()
+    assert s.people.known == {}
+    save_calib(replace(CALIBS["a"], latency_s=0.6), room.root / "calib")
+    s.recalibrated()
+    assert s.people.known == {"a": 0.6}
+
+
+def cross(s, seconds=3.0):
+    """Someone walks 1 m/s along x in camera a's view, whose pictures are 0.5 s old; returns the tracks for the drawing."""
+    for i in range(int(seconds * 10)):
+        t = s.clock.t = 0.1 * i
+        s.objects._factory.det.people = s._bodies.people = [body_joints("stand", 1.75, t - 0.5 - 1.0, 3.0)]
+        _, tracks = s._track("a", FRAMES["a"], t)
+    return t, tracks
+
+
+def test_boxes_run_ahead_of_the_picture(room):
+    save_calib(replace(CALIBS["a"], latency_s=0.5), room.root / "calib")
+    s = room(cameras=("a",), placed=())
+    t, [track] = cross(s)
+    [sent] = s.link.sent[-1]["objects"]
+    assert track.pos[0] == pytest.approx(t - 1.5, abs=0.1)
+    assert 0.35 <= s.boxes[0][2][0] - track.pos[0] <= 0.55  # not all of it: the speed is a little in doubt
+    assert sent["pos"][0] == pytest.approx(s.boxes[0][2][0])
+    assert 0.7 <= sent["vel"][0] <= 1.1 and sent["vel"][1:] == pytest.approx([0.0, 0.0], abs=0.1)
+
+
+def test_boxes_wait_with_an_unknown_delay(room):
+    s = room(cameras=("a",))
+    _, [track] = cross(s)
+    assert s.boxes[0][2][0] == pytest.approx(track.pos[0], abs=0.05) and s.link.sent[-1]["objects"][0]["vel"] == [0, 0, 0]
 
 
 # --- the models run once for all cameras ---

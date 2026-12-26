@@ -1,7 +1,11 @@
+import json
+import threading
+
 import numpy as np
 import pytest
 
-from eagleeye.config import CameraCalib, load_calib, save_calib
+from eagleeye.config import CameraCalib, load_calib, save_calib, save_latency
+from eagleeye.placement import Result, save_placement
 
 
 def test_calib_roundtrip(tmp_path):
@@ -45,3 +49,33 @@ def test_load_cameras_rejects_bad_rotate(tmp_path):
     p.write_text('{"doorbell": {"url": "rtsp://x", "rotate": "sideways"}}')
     with pytest.raises(ValueError, match="doorbell"):
         load_cameras(p)
+
+
+def placed(tmp_path):
+    save_calib(CameraCalib(name="cam", image_size=(640, 480), K=np.eye(3), D=np.zeros(4), reproj_px=0.4,
+                           rvec=np.zeros(3), tvec=np.arange(3.0), floor_y=0.1, scan_id="old"), tmp_path)
+
+
+def test_saving_a_delay_keeps_the_rest(tmp_path):
+    placed(tmp_path)
+    before = json.loads((tmp_path / "cam.json").read_text())
+    save_latency("cam", 0.6, tmp_path)
+    assert json.loads((tmp_path / "cam.json").read_text()) == before | {"latency_s": 0.6}
+
+
+def test_a_place_and_a_delay_saved_at_once_are_both_kept(tmp_path):
+    placed(tmp_path)
+    errors = []
+
+    def many(save):
+        try:
+            for i in range(50):
+                save(i)
+        except Exception as e:
+            errors.append(e)
+    place = lambda i: save_placement(tmp_path, "cam", Result(np.zeros(3), np.full(3, float(i)), 1.0, None, None, 0.0, True, ""), 0.1, str(i))
+    threads = [threading.Thread(target=many, args=(f,)) for f in (place, lambda i: save_latency("cam", i / 100, tmp_path))]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    c = load_calib("cam", tmp_path)
+    assert not errors and (c.scan_id, c.tvec[0], c.latency_s) == ("49", 49.0, 0.49)

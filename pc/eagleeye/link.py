@@ -78,11 +78,18 @@ class HeadsetLink:
     def _to_anchor(self, p) -> list[float]:
         return house_to_unity(self.fix.back(unity_to_house(p))).round(4).tolist()
 
+    def _turned(self, o: dict) -> dict:
+        """The object with its place, and its speed if it has one, as the anchor sees them."""
+        out = o | {"pos": self._to_anchor(o["pos"])}
+        if "vel" in o:
+            out["vel"] = house_to_unity(self.fix.R.T @ unity_to_house(o["vel"])).round(4).tolist()
+        return out
+
     def send(self, msg: dict) -> None:
         if self.headset_ip is not None:
             if msg["type"] == "objects":
                 # shortcut: boxes are not turned by the fix, a few cm at 5 deg; send the yaw when anchors can be far off
-                msg = msg | {"objects": [o | {"pos": self._to_anchor(o["pos"])} for o in msg["objects"]],
+                msg = msg | {"objects": [self._turned(o) for o in msg["objects"]],
                              "view": [self._to_anchor(p) for p in msg["view"]]}
             self.sock.sendto(json.dumps(msg).encode(), (self.headset_ip, self.send_port))
 
@@ -90,13 +97,16 @@ class HeadsetLink:
         self.sock.close()
 
 
-def objects_message(dets, stats: dict, view=()) -> dict:
+def objects_message(dets, stats: dict, view=(), speeds=None) -> dict:
     """dets: (label, score, base-center position in house frame, (w, h, d) size). view: placement.view_outline of the
-    camera; millimetres, to keep the packet small."""
+    camera; millimetres, to keep the packet small. speeds: (x, z) in m/s per box, for the headset to move it on with."""
+    objects = [{"label": l, "score": float(s), "pos": house_to_unity(p).tolist(), "size": [float(x) for x in size]}
+               for l, s, p, size in dets]
+    for o, (x, z) in zip(objects, () if speeds is None else speeds):
+        o["vel"] = house_to_unity(np.array([x, 0.0, z])).tolist()
     return {
         "type": "objects",
-        "objects": [{"label": l, "score": float(s), "pos": house_to_unity(p).tolist(), "size": [float(x) for x in size]}
-                    for l, s, p, size in dets],
+        "objects": objects,
         "stats": stats,
         "view": [house_to_unity(p).round(3).tolist() for p in view],
     }

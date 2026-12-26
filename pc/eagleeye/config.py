@@ -1,6 +1,7 @@
 """Camera URLs and per-camera calibration files (JSON, arrays stored as lists)."""
 import json
-from dataclasses import asdict, dataclass, fields
+import threading
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +43,14 @@ class CameraCalib:
     latency_s: float | None = None
     scan_id: str | None = None  # the room scan that placed the camera
     lens_from: str | None = None  # where K and D come from: "board" | "walk"; None: a file from before 2026-12-23 (board)
+
+
+CALIB_LOCK = threading.RLock()  # held from reading a calibration to writing it back: a worker places cameras
+
+
+def save_latency(name: str, latency_s: float, dir="calib") -> None:
+    with CALIB_LOCK:
+        save_calib(replace(load_calib(name, dir), latency_s=latency_s), dir)
 
 
 def save_calib(c: CameraCalib, dir="calib") -> Path:

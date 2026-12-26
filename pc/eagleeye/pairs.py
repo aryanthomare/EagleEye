@@ -1,4 +1,4 @@
-"""Stand-still pair collection and stream-latency estimation."""
+"""Stand-still pair collection."""
 from collections import deque
 from dataclasses import dataclass
 
@@ -75,20 +75,3 @@ class PairCollector:
         if np.sqrt(px.var(axis=0).sum()) >= self.max_px_std:
             return None
         return px.mean(axis=0), np.mean([p[1] for p in pairs], axis=0)
-
-
-def estimate_latency(t_a, x_a, t_b, x_b, max_lag_s=3.0, dt=0.02) -> float:
-    """Lag (s, >= 0) of signal b behind signal a, at peak normalized cross-correlation."""
-    t0, t1 = max(t_a[0], t_b[0]), min(t_a[-1], t_b[-1])
-    grid = np.arange(t0, t1, dt)
-    a = np.interp(grid, t_a, x_a)
-    b = np.interp(grid, t_b, x_b)
-    best, best_lag = -np.inf, 0.0
-    for k in range(int(max_lag_s / dt) + 1):
-        aa, bb = a[: len(a) - k], b[k:]
-        if len(aa) < 10:
-            break
-        c = np.corrcoef(aa, bb)[0, 1]
-        if c > best:
-            best, best_lag = c, k * dt
-    return best_lag

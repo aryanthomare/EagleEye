@@ -1,7 +1,7 @@
 import numpy as np
 
 from eagleeye.link import HeadsetPose
-from eagleeye.pairs import PairCollector, estimate_latency
+from eagleeye.pairs import PairCollector
 
 FPS = 30
 
@@ -68,16 +68,6 @@ def test_no_capture_when_head_pixel_jitters():
     rng = np.random.default_rng(0)
     c = PairCollector()
     assert run(c, 0, 4, lambda t: [1, 1.6, 3], lambda t: kp(u=400 + rng.normal(scale=10))) == []
-
-
-def test_estimate_latency():
-    rng = np.random.default_rng(3)
-    t = np.arange(0, 60, 1 / 30)
-    knots = rng.uniform(0, 1.5, 61)
-    speed = lambda tt: np.interp(tt, np.arange(61), knots)  # smooth-ish walking speed
-    tb = np.arange(0.013, 60, 1 / 15)                        # camera: different rate and phase
-    lag = estimate_latency(t, speed(t), tb, speed(tb - 0.7) + rng.normal(scale=0.05, size=tb.size))
-    assert abs(lag - 0.7) < 0.05
 
 
 def test_lagged_camera_never_pairs_old_spot_with_new_position():

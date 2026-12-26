@@ -95,6 +95,10 @@ class Track:
         p[[0, 2]] += self.vel * (t - self.t)
         return p
 
+    def sure_vel(self) -> np.ndarray:
+        """The speed, less the more doubtful it is: noise must not move the box of someone who stands still."""
+        return self.vel * max(0.0, 1 - np.trace(self.P[2:, 2:]) / max(self.vel @ self.vel, 1e-9))
+
     def _predicted_cov(self, t) -> np.ndarray:
         dt = t - self.t
         F = np.eye(4)

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from eagleeye.delay import DelayFinder, fit_delay
+from eagleeye.delay import HEADSET, DelayFinder, fit_delay
 from eagleeye.several import People
 from eagleeye.tracker import Placement
 
@@ -142,3 +142,83 @@ def test_guessed_distance_is_not_used():
     feed(lambda c, t, p: people.picture(c, t, [(0.9, lambda track: Placement(np.array([p[0], 0, p[1]]), np.diag([0.01, 1.0])))]),
          {"a": look(walk, rng), "b": look(walk, rng, "b", 0.5)})
     assert people.finder.late() == {}
+
+
+# --- the headset: a camera without delay ---
+def worn(walk, rng, shift=(0.05, 0.08)):
+    """The headset's path at 10 Hz: hardly late, and the head is not quite over the body."""
+    taken = np.arange(0, (len(walk) - 1) * DT, 0.1)
+    return taken + 0.02, walk[(taken / DT).astype(int)] + shift + rng.normal(0, 0.01, (len(taken), 2))
+
+
+@pytest.mark.parametrize("delay", [0.3, 0.6, 1.4, 2.0, 2.8])
+def test_the_headset_tells_how_late_a_camera_is(delay):
+    for seed in range(10):
+        rng, finder = np.random.default_rng(seed), DelayFinder()
+        walk = wander(rng, 30)
+        t, xz = look(walk, rng, delay=delay)
+        on = t < 30  # the headset stays on: pictures that arrive after its last pose don't count
+        feed(finder.add, {"a": (t[on], xz[on]), HEADSET: worn(walk, rng)})
+        assert finder.total() == {"a": pytest.approx(delay + 0.05, abs=0.15)}  # look() adds 0-0.1 s
+        assert finder.late() == {"a": 0.0} and finder.apart() == []
+
+
+def test_a_camera_linked_through_another_is_known_too():
+    f = DelayFinder()
+    f._fits = {(HEADSET, "a"): (0.5, np.zeros(2)), ("a", "b"): (0.3, np.zeros(2)), ("c", "d"): (0.2, np.zeros(2))}
+    assert f.total() == pytest.approx({"a": 0.5, "b": 0.8})
+    assert f.late() == pytest.approx({"a": 0.0, "b": 0.3, "c": 0.0, "d": 0.2})
+
+
+def totals(camera, headset):
+    """Everything total() says while the paths grow."""
+    finder, out = DelayFinder(), []
+    feed(lambda *x: (finder.add(*x), out.append(finder.total())), {"a": camera, HEADSET: headset})
+    return [x["a"] for x in out if x]
+
+
+def test_someone_else_than_the_wearer_says_nothing():
+    for seed in range(40):
+        rng = np.random.default_rng(seed)
+        assert totals(look(wander(rng, 30), rng, delay=0.6), worn(wander(rng, 30), rng)) == []
+
+
+def test_a_corrected_anchor_while_walking_gives_no_wrong_delay():
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        walk = wander(rng, 30)
+        t, xz = worn(walk, rng)
+        xz[t > 15] += (0.4, 0.3)
+        said = totals(look(walk, rng, delay=0.6), (t, xz))
+        assert said and np.abs(np.array(said) - 0.65).max() <= 0.2
+
+
+def test_a_headset_that_lies_still_says_nothing():
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        walk = wander(rng, 30)
+        assert totals(look(walk, rng, delay=0.6), worn(np.zeros_like(walk), rng)) == []
+
+
+def test_a_delay_that_changes_while_the_wearer_sits_is_taken_from_the_cameras():
+    """First the wearer walks; then they sit with the headset on and someone else walks, and camera b's video gets later."""
+    for seed in range(2):
+        rng, people = np.random.default_rng(seed), People()
+        cov = np.eye(2) * 0.05**2
+
+        def add(name, t, p):
+            if name == HEADSET:
+                people.finder.add(name, t, p)
+            else:
+                people.picture(name, t, [(0.9, lambda track: Placement(np.array([p[0], 0, p[1]]), cov))])
+
+        def part(start, late_b, sits):
+            walk = wander(rng, 25)
+            looks = {"a": look(walk, rng, delay=0.4), "b": look(walk, rng, "b", late_b),
+                     HEADSET: worn(np.zeros_like(walk) + 1.0 if sits else walk, rng)}
+            feed(add, {name: (t + start, xz) for name, (t, xz) in looks.items()})
+        part(0, 0.9, sits=False)
+        assert people.delays() == pytest.approx({"a": 0.45, "b": 0.95}, abs=0.15)
+        part(25, 1.6, sits=True)
+        d = people.delays()
+        assert d["b"] - d["a"] == pytest.approx(1.2, abs=0.2) and min(d.values()) >= 0

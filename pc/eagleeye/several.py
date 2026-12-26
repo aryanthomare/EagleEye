@@ -5,7 +5,7 @@ from typing import Callable
 
 import numpy as np
 
-from eagleeye.delay import DelayFinder
+from eagleeye.delay import HEADSET, DelayFinder
 from eagleeye.tracker import Obs, Placement, Track, Tracker
 
 MEET_M = 0.6  # a position joins a track its camera has not seen lately this near: it may well be someone else's
@@ -14,6 +14,7 @@ DOUBT_M, DOUBT_S = 2.0, 1.0  # a new track this near another is shown once the o
 PART_M, PART_S = 0.6, 1.0  # one track whose cameras see it this far apart for this long is two people
 SURE_M = 0.5  # only places at least this sure help to find a delay
 CARRY_S = 0.6  # a box is carried on at the last known speed this long at most: people turn
+GLIDE_S = 0.3  # someone not seen for this long is not moved on by the headset either
 SURE_S = 1.0  # a sure placement counts this long over other cameras' approximate ones
 REMEMBER_S, REACH_M_S, REACH_M = 5.0, 1.5, 0.5  # someone gone is known again this long, this far from where they were
 
@@ -34,6 +35,7 @@ class People:
     def __init__(self):
         self.tracker = Tracker(meet_m=MEET_M)
         self.late: dict[str, float] = {}  # s a camera's pictures are later than the least late one's, set by hand
+        self.known: dict[str, float] = {}  # s from the moment itself to the arrival of its picture: saved, or found now
         self.finder = DelayFinder()       # ... and found, for the others
         self._near: dict[frozenset, float] = {}  # keys of two tracks -> since when they are near each other
         self._both: dict[frozenset, float] = {}  # ... -> when one picture last showed both
@@ -43,8 +45,9 @@ class People:
 
     def picture(self, camera: str, t: float, found: list[tuple[float, Place]]) -> list[Track]:
         """Takes one picture's people, as (score, place) each; returns everyone, where they are at the newest time."""
-        arrival, late, tr = t, self.finder.late() | self.late, self.tracker
-        late = late.get(camera, 0.0)
+        self.known |= self.finder.total()
+        delays, arrival, tr = self.delays(), t, self.tracker
+        late = (self.finder.late() | {c: d - min(delays.values()) for c, d in delays.items()} | self.late).get(camera, 0.0)
         t -= late
         tracks = list(tr.tracks)
         before = {k.key for k in tracks}
@@ -63,8 +66,35 @@ class People:
         self._gone = [k for k in self._gone + [k for k in tracks if k not in tr.tracks]
                       if k.number and tr.clock - k.handled <= REMEMBER_S]
         self._settle_doubts()
-        return sorted((replace(k, pos=k.predict(min(tr.now, k.t + CARRY_S))) for k in tr.tracks if k.number),
-                      key=lambda k: k.number)
+        return self._as_seen()
+
+    def _as_seen(self) -> list[Track]:
+        return self._shown(lambda k: k.predict(min(self.tracker.now, k.t + CARRY_S)))
+
+    def _shown(self, pos: Callable[[Track], np.ndarray]) -> list[Track]:
+        return sorted((replace(k, pos=pos(k)) for k in self.tracker.tracks if k.number), key=lambda k: k.number)
+
+    def ahead(self, now: float) -> list[tuple[Track, np.ndarray]]:
+        """Everyone where they are at `now`, by the clock of the arrivals, not where the pictures show them; and the
+        speed (x, z) to move them on with until the next picture. As picture() has it while no delay is known."""
+        tr, delays = self.tracker, self.delays()
+        if not delays:
+            return [(k, np.zeros(2)) for k in self._as_seen()]
+        old = min(delays.values())  # the tracker's times are this much later than the moments themselves
+
+        def pos(k):
+            return k.pos + np.insert(k.sure_vel(), 1, 0.0) * np.clip(now + old - k.t, 0, CARRY_S)
+        return [(k, k.sure_vel() if tr.clock - k.handled <= GLIDE_S else np.zeros(2)) for k in self._shown(pos)]
+
+    def delays(self) -> dict[str, float]:
+        """How late each camera's pictures are, where it is known. The difference between two cameras that is seen now
+        counts for more than the saved ones: a delay can change when the video reconnects."""
+        out = dict(self.known)
+        for group in self.finder.groups():
+            if shifts := [self.known[c] - late for c, late in group.items() if c in self.known]:
+                shift = max(float(np.median(shifts)), 0.0)
+                out |= {c: late + shift for c, late in group.items() if c != HEADSET}
+        return out
 
     def label(self, track: Track) -> str:
         sure = not track.approx or self.tracker.clock - track.sure <= SURE_S

@@ -6,7 +6,7 @@ namespace EagleEye
 {
     /// Draws a wireframe box per detected object and the outline of what the camera sees, in the
     /// anchor's frame. Passthrough is an underlay, so both always render over the real world
-    /// ("x-ray" through walls).
+    /// ("x-ray" through walls). Between messages a box glides on at the speed it came with.
     public class BoxRenderer : MonoBehaviour
     {
         [SerializeField] HeadsetLink link;
@@ -16,9 +16,22 @@ namespace EagleEye
         [SerializeField] Color viewColor = new Color(0.3f, 0.7f, 1f);
         [SerializeField] float viewEdge = 0.006f;
 
-        class Box { public Transform root; public Transform[] edges; public TextMesh label; }
+        const float GlideS = 0.5f, EaseS = 0.07f, JumpM = 1f; // moves on this long; 95 % of a correction is done in 3 x EaseS
 
-        readonly List<Box> _pool = new List<Box>();
+        class Box
+        {
+            public Transform root; public Transform[] edges; public TextMesh label;
+            public Vector3 goal, vel, offset; // where the last message put it, its speed, and how far off it was shown then
+            public float at;
+
+            public void Place()
+            {
+                var age = Time.time - at;
+                root.localPosition = goal + vel * Mathf.Min(age, GlideS) + offset * Mathf.Exp(-age / EaseS);
+            }
+        }
+
+        readonly Dictionary<string, Box> _boxes = new Dictionary<string, Box>(); // by label: no box slides over to someone else
         readonly List<Transform> _view = new List<Transform>();
         Transform _root;
         float _lastMsg = -10f;
@@ -35,18 +48,28 @@ namespace EagleEye
             _lastMsg = Time.time;
             FollowAnchor();
             var objs = msg["objects"] as JArray ?? new JArray();
-            for (int i = 0; i < objs.Count; i++)
+            var used = new HashSet<string>();
+            foreach (var o in objs)
             {
-                var o = objs[i];
-                var p = o["pos"]; var s = o["size"];
-                var size = new Vector3((float)s[0], (float)s[1], (float)s[2]);
-                var box = Get(i);
+                var label = (string)o["label"];
+                var name = label.Replace(" (approx)", "");
+                var key = name;
+                for (int n = 2; !used.Add(key); n++) key = $"{name}#{n}";
+                var size = P(o["size"]);
+                var goal = P(o["pos"]) + Vector3.up * size.y / 2f;
+                var box = Get(key);
+                box.Place();
+                var off = box.root.localPosition - goal;
+                box.offset = box.root.gameObject.activeSelf && off.magnitude <= JumpM ? off : Vector3.zero;
+                box.goal = goal;
+                box.vel = o["vel"] is JArray v ? P(v) : Vector3.zero;
+                box.at = Time.time;
+                box.Place();
                 box.root.gameObject.SetActive(true);
-                box.root.localPosition = new Vector3((float)p[0], (float)p[1], (float)p[2]) + Vector3.up * size.y / 2f;
                 Shape(box, size);
-                box.label.text = $"{(string)o["label"]} {(float)o["score"]:0.00}";
+                box.label.text = $"{label} {(float)o["score"]:0.00}";
             }
-            for (int i = objs.Count; i < _pool.Count; i++) _pool[i].root.gameObject.SetActive(false);
+            foreach (var b in _boxes) if (!used.Contains(b.Key)) b.Value.root.gameObject.SetActive(false);
             ShowView(msg["view"] as JArray ?? new JArray());
         }
 
@@ -95,32 +118,31 @@ namespace EagleEye
             FollowAnchor();
             if (Time.time - _lastMsg > 1f)
             {
-                foreach (var b in _pool) b.root.gameObject.SetActive(false);
+                foreach (var b in _boxes.Values) b.root.gameObject.SetActive(false);
                 foreach (var v in _view) v.gameObject.SetActive(false);
             }
+            foreach (var b in _boxes.Values) b.Place();
             var cam = Camera.main != null ? Camera.main.transform : null;
             if (cam == null) return;
-            foreach (var b in _pool)
+            foreach (var b in _boxes.Values)
                 if (b.root.gameObject.activeSelf)
                     b.label.transform.rotation = Quaternion.LookRotation(b.label.transform.position - cam.position);
         }
 
-        Box Get(int i)
+        Box Get(string key)
         {
-            while (_pool.Count <= i)
-            {
-                var b = new Box { root = new GameObject("Box").transform, edges = new Transform[12] };
-                b.root.SetParent(_root, false);
-                for (int e = 0; e < 12; e++) b.edges[e] = Bar(b.root, color);
-                var t = new GameObject("Label").AddComponent<TextMesh>();
-                t.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-                t.GetComponent<MeshRenderer>().material = t.font.material;
-                t.characterSize = 0.02f; t.fontSize = 48; t.anchor = TextAnchor.LowerCenter; t.color = color;
-                t.transform.SetParent(b.root, false);
-                b.label = t;
-                _pool.Add(b);
-            }
-            return _pool[i];
+            if (_boxes.TryGetValue(key, out var b)) return b;
+            b = new Box { root = new GameObject("Box").transform, edges = new Transform[12] };
+            b.root.SetParent(_root, false);
+            b.root.gameObject.SetActive(false);
+            for (int e = 0; e < 12; e++) b.edges[e] = Bar(b.root, color);
+            var t = new GameObject("Label").AddComponent<TextMesh>();
+            t.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            t.GetComponent<MeshRenderer>().material = t.font.material;
+            t.characterSize = 0.02f; t.fontSize = 48; t.anchor = TextAnchor.LowerCenter; t.color = color;
+            t.transform.SetParent(b.root, false);
+            b.label = t;
+            return _boxes[key] = b;
         }
 
         void Shape(Box b, Vector3 s)
