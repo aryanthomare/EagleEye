@@ -1,8 +1,10 @@
+import time
+
 import cv2
 import numpy as np
 import pytest
 
-from eagleeye.body import NLF_WEIGHTS, Body, BodyModel, place_body, real_people
+from eagleeye.body import NLF_WEIGHTS, SEEN_SIGMA_M, Body, BodyModel, _inside, place_body, real_people
 from eagleeye.config import CameraCalib
 from eagleeye.geometry import project_house
 from eagleeye.placement_sim import body_joints, sim_calib
@@ -149,3 +151,45 @@ def test_real_model_keeps_its_distance_when_the_legs_are_hidden():
         part = m.estimate(hid, [(box[0], box[1], box[2], cut)], cal)[0]
         a, b = (np.linalg.norm(x.joints[15]) for x in (whole, part))
         assert 1.0 < a < 10.0 and abs(b / a - 1) < 0.10 and part.sigma[7] > whole.sigma[7]
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not NLF_WEIGHTS.exists(), reason="NLF weights not downloaded")
+def test_real_model_sees_the_same_in_several_pictures_at_once():
+    from ultralytics.utils import ASSETS
+    pictures = []
+    for name, boxes in (("bus", [(51, 398, 248, 904), (223, 406, 344, 860)]), ("bus", []), ("zidane", [(745, 40, 1140, 715)])):
+        img = cv2.imread(str(ASSETS / f"{name}.jpg"))
+        h, w = img.shape[:2]
+        f = w if name == "bus" else 0.7 * w  # each picture has its own lens
+        pictures.append((img, boxes, CameraCalib(name, (w, h), np.array([[f, 0, w / 2], [0, f, h / 2], [0, 0, 1.0]]), np.zeros(4), 0.0)))
+    m = BodyModel()
+    many = m.estimate_many(pictures)
+    assert [len(x) for x in many] == [2, 0, 1] and m.estimate_many(pictures[1:2]) == [[]]
+    for picture, together in zip(pictures, many):
+        for a, b in zip(m.estimate(*picture), together, strict=True):
+            sure = a.sigma < SEEN_SIGMA_M  # guesses about legs below the picture change with the black edge
+            assert sure.sum() >= 12 and np.linalg.norm(a.joints - b.joints, axis=1)[sure].max() < 0.02
+            assert np.abs(a.px - b.px)[sure].max() < 2
+
+
+def test_near_the_outline_is_the_grown_outline():
+    rng = np.random.default_rng(0)
+    mask = cv2.resize(rng.integers(0, 2, (9, 16), np.uint8), (160, 90), interpolation=cv2.INTER_NEAREST) & rng.integers(0, 2, (90, 160), np.uint8)
+    mask[:, 60:110] = 0
+    for near in (0, 1, 7):
+        grown = cv2.dilate(mask, np.ones((2 * near + 1,) * 2, np.uint8)).astype(bool)
+        for u, v in rng.uniform(-5, [165, 95], (300, 2)):
+            i, j = round(v), round(u)
+            assert _inside((u, v), mask.astype(bool), near) == (0 <= i < 90 and 0 <= j < 160 and grown[i, j])
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not NLF_WEIGHTS.exists(), reason="NLF weights not downloaded")
+def test_real_model_does_not_freeze_when_the_number_of_people_changes():
+    m, img, took = BodyModel(), np.full((720, 1280, 3), 90, np.uint8), []
+    for people in ((1,), (1,), (1, 1), (1, 1), (2, 1), (2, 1), (3, 1, 1), (3, 1, 1)):
+        t = time.perf_counter()
+        m.estimate_many([(img, [(300 + 90 * i, 100, 500 + 90 * i, 700) for i in range(n)], CAL) for n in people])
+        took.append(time.perf_counter() - t)
+    assert max(took[1:]) < 0.6  # the first run ever is slower; with the optimizer on a new number took 1-5 s, twice

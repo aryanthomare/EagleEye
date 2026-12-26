@@ -159,3 +159,59 @@ def test_moved_camera_is_read_again(room):
     s.recalibrated()
     s.on_frame(FRAMES["a"], 0.2)
     assert any(np.allclose(b[2] - before, [5, 0, 0], atol=0.3) for b in s.boxes)
+
+
+# --- the models run once for all cameras ---
+def together(s, t=0.0):
+    s.together([(name, FRAMES[name], t) for name in "ab"])
+
+
+def count(s, bodies):
+    """Lists that grow with every run of the two models: how many pictures it was for."""
+    det, runs = s.objects._factory.det, ([], [])
+    for model, name, seen in ((det, "detect_many", runs[0]), (bodies, "estimate_many", runs[1])):
+        run = getattr(model, name)
+        setattr(model, name, lambda pictures, run=run, seen=seen: seen.append(len(pictures)) or run(pictures))
+    return runs
+
+
+def test_each_model_runs_once_for_a_round(room):
+    s, alone = room(), room()
+    runs = count(s, s._bodies)
+    for i in range(5):
+        together(s, 0.2 * i)
+        both(s, 1, 0.2 * i)
+        both(alone, 1, 0.2 * i)
+    assert runs == ([2] * 5, [2] * 5)
+    assert [b[0] for b in s.boxes] == ["person 1"] and np.array_equal(s.boxes[0][2], alone.boxes[0][2])
+
+
+def test_a_picture_that_was_not_in_the_round_is_looked_at_itself(room):
+    s = room()
+    runs = count(s, s._bodies)
+    together(s)
+    s.on_frame(FRAMES["a"].copy(), 0.1)
+    assert runs == ([2, 1], [2, 1])
+
+
+def test_a_camera_placed_again_during_a_round_is_looked_at_again(room):
+    s = room()
+    runs = count(s, s._bodies)
+    together(s)
+    s.recalibrated()
+    s.on_frame(FRAMES["a"], 0.0)
+    assert runs == ([2, 1], [2, 1])
+
+
+def test_a_round_leaves_out_cameras_without_a_place(room):
+    s = room(cameras=("a", "b", "c"))
+    runs = count(s, s._bodies)
+    s.together([("c", FRAMES["c"], 0.0), ("a", FRAMES["a"], 0.0), ("b", FRAMES["b"], 0.0)])
+    assert runs == ([2], [2])
+
+
+def test_nobody_in_view_never_loads_the_body_model(room):
+    s = room(people=())
+    together(s)
+    both(s)
+    assert s._bodies.calls == 0 and not s.boxes

@@ -30,6 +30,20 @@ def test_yoloe_finds_person():
 
 
 @pytest.mark.slow
+def test_yoloe_finds_the_same_in_several_pictures_at_once():
+    from ultralytics.utils import ASSETS
+    bus, zidane = (cv2.imread(str(ASSETS / f"{n}.jpg")) for n in ("bus", "zidane"))  # of different sizes
+    det = YoloeDetector()
+    det.set_prompts(["person"])
+    pictures = [bus, np.zeros_like(bus), zidane, bus[:, ::-1].copy()]
+    for one, many in zip([det.detect(p) for p in pictures], det.detect_many(pictures), strict=True):
+        assert len(one) == len(many)
+        for a, b in zip(one, many):
+            assert np.allclose(a.box, b.box, atol=0.5) and a.mask.shape == b.mask.shape and b.mask.dtype == bool
+            assert (a.mask & b.mask).sum() / (a.mask | b.mask).sum() > 0.999
+
+
+@pytest.mark.slow
 @pytest.mark.skipif(not SAM3_WEIGHTS.exists(), reason="sam3.pt is gated on Hugging Face; download it to the repo root")
 def test_sam3_finds_person_and_bus():
     from ultralytics.utils import ASSETS

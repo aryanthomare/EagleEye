@@ -25,6 +25,9 @@ class Scene:
     def detect(self, frame):
         return [Detection("chair", 0.9 - 0.01 * i, m, (0, 0, 9, 9)) for i, m in enumerate(self.masks)]
 
+    def detect_many(self, frames):
+        return [self.detect(f) for f in frames]
+
     def send(self, msg):
         self.boxes = sorted(float(np.hypot(*unity_to_house(o["pos"])[[0, 2]])) for o in msg["objects"])
 

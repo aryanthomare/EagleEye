@@ -18,6 +18,9 @@ class FakeDetector:
         mask[20:30, 40:50] = True
         return [Detection(self.prompts[0], 0.9, mask, (40, 20, 50, 30))]
 
+    def detect_many(self, frames):
+        return [self.detect(f) for f in frames]
+
 
 class Factory:
     """Zero-arg detector factory that counts how often it is called (the real one loads YOLOE)."""
@@ -439,6 +442,9 @@ class FakeBodies:
             cam = j @ cv2.Rodrigues(calib.rvec)[0].T + calib.tvec
             out.append(Body(cam * (np.nan if self.nan else 1.0), project_house(j, calib), np.full(24, 0.06), cam))
         return out
+
+    def estimate_many(self, pictures):
+        return [self.estimate(*p) for p in pictures]
 
 
 def person_det(j, below=None, score=0.9):

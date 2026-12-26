@@ -191,8 +191,11 @@ class _Fakes:
     def detect(self, frame):
         return self.dets
 
-    def estimate(self, frame, boxes, calib):
-        return self.bodies
+    def detect_many(self, frames):
+        return [self.dets for _ in frames]
+
+    def estimate_many(self, pictures):
+        return [self.bodies for _ in pictures]
 
 
 class _Link:

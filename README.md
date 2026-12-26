@@ -43,7 +43,7 @@ flowchart LR
 | | |
 |---|---|
 | **Headset** | Meta Quest 3S with developer mode on |
-| **PC** | Windows with an NVIDIA graphics card. Developed on an RTX 5080: three cameras run at about 4 pictures a second each with one person in view |
+| **PC** | Windows with an NVIDIA graphics card. Developed on an RTX 5080: three cameras run at about 10 pictures a second each with one person in view |
 | **Cameras** | Wyze cameras. Their video comes in through a separate companion project, `wyze-cv`, which is not part of this repository |
 | **Software** | Python 3.11 or newer, and Unity 6 to build the headset app |
 | **Network** | PC and headset on the same home network |

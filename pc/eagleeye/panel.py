@@ -42,7 +42,7 @@ class Panel:
         self.lock = threading.Lock()
         self.camera = self.step = None  # camera: the shown one
         self.readers = {}  # camera -> its reader: the shown one and those the step uses
-        self._frame_t, self._frames, self._last = {}, {}, None  # per camera; whose picture was handled last
+        self._frame_t, self._frames = {}, {}  # per camera
         self.step_name = next(iter(steps))
         self._poses = deque()
         self._head, self._trail = None, deque(maxlen=TRAIL_N)  # last headset pose with its time; where it was
@@ -176,48 +176,50 @@ class Panel:
                 self._dots_t = now
                 if (dots := self.step.dots()) is not None:
                     self.link.send(dots)
-            name, got = self._next()
-            if got is None:
-                return False
-            frame, self._frame_t[name] = got
-            self._frames[name].append(now)
-            shown, out = name == self.camera, frame
-            try:
-                if shown and self.caretaker is not None:
-                    self.caretaker.on_frame(frame)
-                    if self.caretaker.take_placed() == self.camera and self.step is not None:
-                        self.step.recalibrated()
-                        self._open_needed()
-                if self.step is not None:  # None only after its constructor failed (error is shown)
-                    if shown:
-                        out = self.step.on_frame(frame, got[1])
-                    else:
-                        self.step.on_other(name, frame, got[1])
-                    if self._error_of in (None, name):
-                        self.error = self._error_of = None
-            except Exception as e:
-                self.error, self._error_of, out = f"step error: {'' if shown else name + ': '}{e!r}", name, frame
-            if not shown:
-                return True
-            h, w = out.shape[:2]
-            if w > JPEG_MAX_W:
-                out = cv2.resize(out, (JPEG_MAX_W, round(h * JPEG_MAX_W / w)), interpolation=cv2.INTER_AREA)
-            ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-            if ok:
-                self._seq += 1
-                self._jpeg = (self._seq, buf.tobytes())
-            return True
+            new = self._new()
+            for name, _, t in new:
+                self._frame_t[name] = t
+                self._frames[name].append(now)
+            if self.step is not None:
+                try:
+                    self.step.together(new)
+                except Exception:
+                    pass  # each picture is tried alone next, which also tells whose fault it is
+            for picture in new:
+                self._handle(*picture)
+            return bool(new)
 
-    def _next(self):
-        """(camera, its new picture), the cameras taking turns; a frozen one is passed over. (None, None): nothing new."""
-        names = list(self.readers)
-        first = names.index(self._last) + 1 if self._last in names else 0
-        for name in names[first:] + names[:first]:
-            got = self.readers[name].read()
-            if got is not None and got[1] != self._frame_t.get(name):
-                self._last = name
-                return name, got
-        return None, None
+    def _handle(self, name, frame, t) -> None:
+        shown, out = name == self.camera, frame
+        try:
+            if shown and self.caretaker is not None:
+                self.caretaker.on_frame(frame)
+                if self.caretaker.take_placed() == self.camera and self.step is not None:
+                    self.step.recalibrated()
+                    self._open_needed()
+            if self.step is not None:  # None only after its constructor failed (error is shown)
+                if shown:
+                    out = self.step.on_frame(frame, t)
+                else:
+                    self.step.on_other(name, frame, t)
+                if self._error_of in (None, name):
+                    self.error = self._error_of = None
+        except Exception as e:
+            self.error, self._error_of, out = f"step error: {'' if shown else name + ': '}{e!r}", name, frame
+        if not shown:
+            return
+        h, w = out.shape[:2]
+        if w > JPEG_MAX_W:
+            out = cv2.resize(out, (JPEG_MAX_W, round(h * JPEG_MAX_W / w)), interpolation=cv2.INTER_AREA)
+        ok, buf = cv2.imencode(".jpg", out, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+        if ok:
+            self._seq += 1
+            self._jpeg = (self._seq, buf.tobytes())
+
+    def _new(self) -> list[tuple[str, np.ndarray, float]]:
+        """(camera, picture, its time) of every open camera that has a new one."""
+        got = [(name, reader.read()) for name, reader in self.readers.items()]
+        return [(name, *g) for name, g in got if g is not None and g[1] != self._frame_t.get(name)]
 
     def jpeg(self) -> tuple[int, bytes] | None:
         return self._jpeg

@@ -767,13 +767,18 @@ class SeveralStep(FakeStep):
 
     def __init__(self, camera):
         super().__init__(camera)
-        self.got, self.bad, self.closed = [], set(), False
+        self.got, self.bad, self.closed, self.rounds, self.no_rounds = [], set(), False, [], False
 
     def _take(self, camera):
         if camera in self.bad:
             raise ValueError("no luck")
         self.got.append(camera)
         self.boxes = [("person 1", 0.9, np.zeros(3), (0.5, 1.7, 0.5))]
+
+    def together(self, pictures):
+        self.rounds.append([camera for camera, _, _ in pictures])
+        if self.no_rounds:
+            raise ValueError("no room for so many")
 
     def on_frame(self, frame, t):
         self._take(self.camera)
@@ -852,12 +857,21 @@ def test_never_two_readers_for_one_camera():
         assert open_now(opener.log) == sorted(want)
 
 
-def test_cameras_take_turns():
+def test_new_pictures_of_all_cameras_are_handled_in_one_round():
     p, opener, clock = several()
     for _ in range(10):
         push(opener, clock, "a", "b")
         assert p.tick() is True
-    assert p.step.got.count("a") == p.step.got.count("b") == 5
+    assert p.step.got == ["a", "b"] * 10 and p.step.rounds == [["a", "b"]] * 10
+    assert p.tick() is False
+
+
+def test_a_round_that_fails_still_handles_each_picture():
+    p, opener, clock = several()
+    p.step.no_rounds, p.step.bad = True, {"b"}
+    push(opener, clock, "a", "b")
+    assert p.tick() is True
+    assert p.step.got == ["a"] and "b: ValueError('no luck')" in p.status()["text"]
 
 
 def test_frozen_camera_costs_the_others_nothing():
@@ -882,7 +896,7 @@ def test_error_in_one_camera_is_shown_and_the_rest_goes_on():
     for _ in range(6):
         push(opener, clock, "a", "b")
         p.tick()
-    assert p.step.got == ["a"] * 3 and "b" in p.status()["text"] and "no luck" in p.status()["text"]
+    assert p.step.got == ["a"] * 6 and "b" in p.status()["text"] and "no luck" in p.status()["text"]
     p.step.bad = set()
     for _ in range(2):
         push(opener, clock, "a", "b")
@@ -950,7 +964,7 @@ def test_other_cameras_pictures_are_not_for_the_caretaker():
     for _ in range(4):
         push(opener, clock, "a", "b")
         p.tick()
-    assert p.caretaker.frames == 2
+    assert p.caretaker.frames == 4
 
 
 def test_an_error_does_not_outlive_the_camera_it_was_about():

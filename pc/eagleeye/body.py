@@ -43,19 +43,32 @@ class BodyModel:
 
     def estimate(self, frame_bgr, boxes_xyxy, calib) -> list[Body]:
         """One Body per box, in order."""
-        if len(boxes_xyxy) == 0:
-            return []
+        return self.estimate_many([(frame_bgr, boxes_xyxy, calib)])[0]
+
+    def estimate_many(self, pictures) -> list[list[Body]]:
+        """pictures: (frame, boxes, calib) each. Three pictures at once take hardly longer than one."""
+        out, seen = [[] for _ in pictures], [i for i, (_, boxes, _) in enumerate(pictures) if len(boxes)]
+        if not seen:
+            return out
         torch = self._torch
         tensor = lambda a: torch.as_tensor(np.asarray(a), dtype=torch.float32, device="cuda")
-        b = np.asarray(boxes_xyxy, float)
-        image = torch.from_numpy(cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)).cuda().permute(2, 0, 1)[None]
-        with torch.inference_mode():  # four distortion numbers select the model's fisheye lens
-            out = self.model.estimate_smpl_batched(
-                image, [tensor(np.c_[b[:, :2], b[:, 2:] - b[:, :2]])],
-                intrinsic_matrix=tensor(calib.K)[None], distortion_coeffs=tensor(np.ravel(calib.D))[None])
-        joints, px, sigma, verts = (out[k][0].float().cpu().numpy() for k in
-                                    ("joints3d", "joints2d", "joint_uncertainties", "vertices3d"))
-        return [Body(j / 1000, p, s / 1000, v / 1000) for j, p, s, v in zip(joints, px, sigma, verts)]
+        frames, boxes, calibs = zip(*(pictures[i] for i in seen))
+        # smaller pictures get a black edge on the right and below, which leaves the lens numbers as they are
+        images = np.zeros((len(seen), max(f.shape[0] for f in frames), max(f.shape[1] for f in frames), 3), np.uint8)
+        for image, f in zip(images, frames):
+            image[:f.shape[0], :f.shape[1]] = cv2.cvtColor(f, cv2.COLOR_BGR2RGB)
+        corners = [np.asarray(b, float) for b in boxes]
+        # unoptimized is as fast, and doesn't freeze for seconds at each new number of people or pictures
+        # four distortion numbers select the model's fisheye lens
+        with torch.inference_mode(), torch.jit.optimized_execution(False):
+            r = self.model.estimate_smpl_batched(
+                torch.from_numpy(images).cuda().permute(0, 3, 1, 2), [tensor(np.c_[b[:, :2], b[:, 2:] - b[:, :2]]) for b in corners],
+                intrinsic_matrix=tensor([c.K for c in calibs]), distortion_coeffs=tensor([np.ravel(c.D) for c in calibs]))
+        for k, i in enumerate(seen):
+            joints, px, sigma, verts = (r[name][k].float().cpu().numpy() for name in
+                                        ("joints3d", "joints2d", "joint_uncertainties", "vertices3d"))
+            out[i] = [Body(j / 1000, p, s / 1000, v / 1000) for j, p, s, v in zip(joints, px, sigma, verts)]
+        return out
 
 
 def real_people(bodies) -> list[int]:
@@ -68,9 +81,11 @@ def real_people(bodies) -> list[int]:
     return sorted(kept)
 
 
-def _inside(px, mask) -> bool:
+def _inside(px, mask, near=0) -> bool:
+    """In the picture and on the mask, or at most `near` pixels beside it."""
     u, v = np.round(px).astype(int)
-    return bool(0 <= v < mask.shape[0] and 0 <= u < mask.shape[1] and mask[v, u])
+    return bool(0 <= v < mask.shape[0] and 0 <= u < mask.shape[1]
+                and mask[max(0, v - near):v + near + 1, max(0, u - near):u + near + 1].any())
 
 
 def _box(body, R, C, s, pos) -> np.ndarray | None:
@@ -101,9 +116,8 @@ def place_body(body: Body, mask, calib, scale=None) -> Placement | None:
     rows = np.flatnonzero(mask.any(1))
     if len(rows) == 0:
         return None
-    grow = max(1, round(0.03 * (rows[-1] - rows[0] + 1)))
-    grown = cv2.dilate(mask.astype(np.uint8), np.ones((2 * grow + 1,) * 2, np.uint8)).astype(bool)
-    seen = [a for a in ANKLES if body.sigma[a] < SEEN_SIGMA_M and _inside(body.px[a], grown)]
+    near = max(1, round(0.03 * (rows[-1] - rows[0] + 1)))
+    seen = [a for a in ANKLES if body.sigma[a] < SEEN_SIGMA_M and _inside(body.px[a], mask, near)]
     if seen:
         drop = min(J[a, 1] for a in seen)
         s = (calib.floor_y + ANKLE_H - C[1]) / drop if drop < 0 else np.inf

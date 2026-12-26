@@ -139,15 +139,22 @@ errors as above, under 4 m):
   more than 0.16 s off; 5 % of the 12 s walks gave no answer yet. Two different people or one straight walk gave none.
 - In 1 of 10 runs of two people walking side by side, or crossing, one of them got a new number.
 
-**Speed:** the step with the real models on a saved 1080p picture, pictures/s per camera:
+**Speed** (2026-12-26): the whole panel with the real models on a saved 1080p picture, pictures/s per camera. Before, the
+cameras took turns; now the models take the newest picture of every camera together, which takes hardly longer than one:
 
-| People in every picture | 1 camera | 2 cameras | 3 cameras |
+| People in every picture | 1 camera, before / now | 2 cameras | 3 cameras |
 |---|---|---|---|
-| 0 | 31 | 16 | 11 |
-| 1 | 10 | 5.8 | 4.0 |
-| 2 | 9.4 | 4.9 | 3.3 |
+| 0 | 46 / 44 | 25 / 47 | 16 / 40 |
+| 1 | 13.9 / 12.8 | 7.0 / 11.9 | 4.8 / 10.4 |
+| 2 | 10.5 / 11.7 | 5.3 / 10.6 | 3.7 / 9.1 |
 
-- More than 90 % of the time is the two models. GPU memory 3.5 GB.
+- The numbers vary by 10-20 % from run to run; one camera is as fast as before. GPU memory up to 3.5 GB.
+- Same answers: on four saved photos the person is within 0.6 mm of where they were. Cameras with different picture sizes: up
+  to 8 mm for someone 3.3 m away.
+- The first picture with a new number of people used to freeze everything for 1-5 s, twice (the body model was optimized
+  anew). Without that optimizer it is as fast and takes 0.1-0.2 s.
+- What more pictures bring, simulated, 80 runs: two people crossing got a new number in 22 runs at 4 pictures/s, 4 at 5 and
+  1 at 10. Positions get hardly better (median 0.09 m at both 4 and 10).
 - Simulated at 4 pictures/s the results are the same as at 5. At 3 the median holds, but the worst 5 % grow (two cameras: 0.22 to 0.69 m).
 
 **PENDING:**

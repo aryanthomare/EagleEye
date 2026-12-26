@@ -23,6 +23,7 @@ class Detection:
 class Detector(Protocol):
     def set_prompts(self, prompts: list[str]) -> None: ...
     def detect(self, frame) -> list[Detection]: ...
+    def detect_many(self, frames) -> list[list[Detection]]: ...
 
 
 class YoloeDetector:
@@ -35,10 +36,22 @@ class YoloeDetector:
         self.model.set_classes(self.names, self.model.get_text_pe(self.names))
 
     def detect(self, frame) -> list[Detection]:
-        r = self.model.predict(frame, conf=self.conf, verbose=False, retina_masks=True)[0]
+        return self.detect_many([frame])[0]
+
+    def detect_many(self, frames) -> list[list[Detection]]:
+        """One list per picture. Three pictures at once take hardly longer than one."""
+        out = [[] for _ in frames]
+        for shape in {f.shape for f in frames}:  # mixed sizes would be scaled another way than each alone
+            same = [i for i, f in enumerate(frames) if f.shape == shape]
+            for i, r in zip(same, self.model.predict([frames[i] for i in same], conf=self.conf, verbose=False,
+                                                     retina_masks=True)):
+                out[i] = self._found(r, shape)
+        return out
+
+    def _found(self, r, shape) -> list[Detection]:
         if r.masks is None:
             return []
-        h, w = frame.shape[:2]
+        h, w = shape[:2]
         out = []
         for m, cls, score, box in zip(r.masks.data.cpu().numpy(), r.boxes.cls.tolist(),
                                       r.boxes.conf.tolist(), r.boxes.xyxy.tolist()):
@@ -78,6 +91,9 @@ class Sam3Detector:
                 m = cv2.resize(m.astype(np.uint8), (w, h), interpolation=cv2.INTER_NEAREST)
             out.append(Detection(self.names[int(cls)], float(score), m > 0.5, tuple(box)))
         return out
+
+    def detect_many(self, frames) -> list[list[Detection]]:
+        return [self.detect(f) for f in frames]
 
 
 def base_pixel(mask) -> tuple[float, float] | None:

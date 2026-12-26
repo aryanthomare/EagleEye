@@ -10,6 +10,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import replace
+from functools import cache
 from pathlib import Path
 from typing import Callable
 
@@ -81,6 +82,9 @@ class Step:
     watched: bool = False  # the caretaker may place the camera again and correct the headset while this step runs
     cameras: tuple[str, ...] = ()  # to be kept open besides the shown one; their pictures go to on_other
     boxes: list = ()  # what the last picture showed: (label, score, base centre in the room, (w, h, d) size)
+
+    def together(self, pictures: list[tuple[str, np.ndarray, float]]) -> None:
+        """(camera, frame, t) of all the pictures that on_frame and on_other get next: a chance to run a model once for all."""
 
     def on_frame(self, frame: np.ndarray, t: float) -> np.ndarray:
         return frame
@@ -172,7 +176,7 @@ def draw_found(frame, found, tracks, calib) -> np.ndarray:
 
 
 def _person_placer(d, body, kpts, calib) -> Callable:
-    outline = measure(d.mask, calib)
+    outline = cache(lambda: measure(d.mask, calib))  # hardly ever needed
 
     def place(tr):
         size, p = None if tr is None else tr.learned(), None
@@ -180,22 +184,27 @@ def _person_placer(d, body, kpts, calib) -> Callable:
             p = place_body(body, d.mask, calib, size)
         elif kpts is not None:
             p = place_person(kpts, calib, size)
-        if p is None and (p := place_object(outline, calib)) is not None:  # neither head nor feet usable: the outline,
+        if p is None and (p := place_object(outline(), calib)) is not None:  # neither head nor feet usable: the outline,
             p = replace(p, sample=None, anchor=None)                       # with nothing to learn from it
         return p
     return place
 
 
-def find_people(frame, calib, dets, bodies: Callable | None, keypoints: Callable | None) -> list[tuple]:
-    """(detection, its body or None, place) for each person in a picture; place(track) is where they are if they are
-    that track's person (None: someone new). bodies, keypoints: factories of the models, or None."""
-    if not dets:  # models load only when people show up
-        return []
+def find_people(pictures, bodies: Callable | None, keypoints: Callable | None) -> list[list[tuple]]:
+    """pictures: (frame, calib, detections) each. Per picture (detection, its body or None, place) for each person;
+    place(track) is where they are if they are that track's person (None: someone new). bodies, keypoints: factories
+    of the models, or None."""
+    if not any(dets for *_, dets in pictures):  # models load only when people show up
+        return [[] for _ in pictures]
     if bodies is not None:
-        found = bodies().estimate(frame, [d.box for d in dets], calib)
-        return [(dets[i], found[i], _person_placer(dets[i], found[i], None, calib)) for i in real_people(found)]
-    poses = [] if keypoints is None else keypoints().detect(frame)
-    return [(d, None, _person_placer(d, None, match_pose(d.mask, poses), calib)) for d in dets]
+        found = bodies().estimate_many([(frame, [d.box for d in dets], calib) for frame, calib, dets in pictures])
+        return [[(dets[i], of[i], _person_placer(dets[i], of[i], None, calib)) for i in real_people(of)]
+                for (_, calib, dets), of in zip(pictures, found)]
+    out = []
+    for frame, calib, dets in pictures:
+        poses = [] if keypoints is None or not dets else keypoints().detect(frame)
+        out.append([(d, None, _person_placer(d, None, match_pose(d.mask, poses), calib)) for d in dets])
+    return out
 
 
 class ObjectChoice:
@@ -220,7 +229,10 @@ class ObjectChoice:
         return True
 
     def detect(self, frame):
-        return [] if self.preset is None else self._det.detect(frame)
+        return self.detect_many([frame])[0]
+
+    def detect_many(self, frames):
+        return [[] for _ in frames] if self.preset is None else self._det.detect_many(frames)
 
 
 class LiveStep(Step):
@@ -523,7 +535,7 @@ class AccuracyStep(Step):
             return frame
         c = self.calib
         dets = sorted(self.objects.detect(frame), key=lambda d: -d.score)
-        found = find_people(frame, c, [d for d in dets if d.label == "person"], self._bodies, self._keypoints)
+        found = find_people([(frame, c, [d for d in dets if d.label == "person"])], self._bodies, self._keypoints)[0]
         found += [(d, None, self._placer(d, t)) for d in dets if d.label != "person"]
         placed = self.tracker.place(t, [(d.label, place) for d, _, place in found])
         bodies = [b for _, b, _ in found if b is not None]
@@ -593,6 +605,7 @@ class TrackStep(Step):
         self._load()
 
     def _load(self):
+        self._ready = {}  # camera -> its picture in this round and who is in it; stale after a new calibration
         self.calibs = {name: c for name in self._all if (c := self._placed(name)) is not None}
         self.cameras = tuple(self.calibs)
         self.blocked = None if self.calibs else "no camera has a place yet: do a Room scan"
@@ -616,6 +629,20 @@ class TrackStep(Step):
         self.view = view_outline(self.calibs[camera], VIEW_M) if camera in self.calibs else []
         return True
 
+    def together(self, pictures):
+        self._ready = {}
+        mine = [(camera, frame) for camera, frame, _ in pictures if camera in self.calibs]
+        if len(mine) > 1:
+            self._ready = {camera: (frame, found) for (camera, frame), found in zip(mine, self._find(mine))}
+
+    def _find(self, pictures) -> list[list[tuple]]:
+        """The people in each (camera, frame)."""
+        if self.objects.preset is None:  # the model loads with the first picture
+            self.objects.act("object:person")
+        dets = self.objects.detect_many([frame for _, frame in pictures])
+        return find_people([(frame, self.calibs[camera], d) for (camera, frame), d in zip(pictures, dets)],
+                           self._bodies, self._keypoints)
+
     def on_frame(self, frame, t):
         if self.camera not in self.calibs:
             return frame
@@ -627,14 +654,13 @@ class TrackStep(Step):
 
     def _track(self, camera, frame, t):
         """Takes one camera's picture; returns (what it shows, everyone)."""
-        c = self.calibs[camera]
-        if self.objects.preset is None:  # the model loads with the first picture
-            self.objects.act("object:person")
-        found = find_people(frame, c, self.objects.detect(frame), self._bodies, self._keypoints)
+        of, found = self._ready.pop(camera, (None, None))
+        if of is not frame:
+            found = self._find([(camera, frame)])[0]
         tracks = self.people.picture(camera, t, [(d.score, place) for d, _, place in found])
         self._times[camera].append(self.clock())
         self.boxes = [(self.people.label(tr), tr.score, *base_and_size(tr)) for tr in tracks]
-        self.link.send(objects_message(self.boxes, {"err_m": None, "jitter_m": None, "latency_s": c.latency_s}, self.view))
+        self.link.send(objects_message(self.boxes, {"err_m": None, "jitter_m": None, "latency_s": self.calibs[camera].latency_s}, self.view))
         return found, tracks
 
     def _runs(self, name) -> str:
